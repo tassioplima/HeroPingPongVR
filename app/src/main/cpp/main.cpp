@@ -253,6 +253,9 @@ void android_main(struct android_app* app) {
                 if (uiActions.resetMatchRequested || uiActions.modeOrOpponentChanged) {
                     gameLogic.ResetMatch(settings);
                 }
+                if (uiActions.replayRequested) {
+                    gameLogic.StartInstantReplay();
+                }
                 if (uiActions.settingsDirtyToSave) {
                     audio.UpdateMixSettings(
                         settings.masterVolume,
@@ -303,8 +306,24 @@ void android_main(struct android_app* app) {
                 emaPhysicsMs = UpdateEma(emaPhysicsMs, rawPhysMs, hasPhysicsSample, kEmaAlpha);
                 telemetry.physicsTimeMs = emaPhysicsMs;
 
+                bool newCareerRecord = false;
                 if (matchState.topSpeedKmh > settings.bestTopSpeedKmh + 0.5f) {
-                    settings.bestTopSpeedKmh = matchState.topSpeedKmh;
+                    settings.bestTopSpeedKmh = std::min(matchState.topSpeedKmh, 350.0f);
+                    newCareerRecord = true;
+                }
+                const uint16_t cappedRally = std::min<uint16_t>(matchState.bestRally, 9999);
+                if (cappedRally > settings.bestRallyEver) {
+                    settings.bestRallyEver = cappedRally;
+                    newCareerRecord = true;
+                }
+                if (matchState.mode == hpp::GameMode::TargetSmash) {
+                    const uint32_t cappedWave = std::min<uint32_t>(matchState.currentTargetWave, 999u);
+                    if (cappedWave > settings.bestTargetWave) {
+                        settings.bestTargetWave = cappedWave;
+                        newCareerRecord = true;
+                    }
+                }
+                if (newCareerRecord) {
                     hpp::SettingsStore::Save(internalDataPath, settings);
                 }
 

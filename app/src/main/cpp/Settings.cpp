@@ -187,6 +187,10 @@ void ApplyKeyValue(const std::string& key, const std::string& val, GameSettings&
         s.setsToWin = static_cast<uint8_t>(std::clamp(i, 0, 255));
     } else if (key == "bestTopSpeedKmh" && ParseFloatStrict(val, f)) {
         s.bestTopSpeedKmh = f;
+    } else if (key == "bestRallyEver" && ParseIntStrict(val, i)) {
+        s.bestRallyEver = static_cast<uint16_t>(std::clamp(i, 0, 9999));
+    } else if (key == "bestTargetWave" && ParseIntStrict(val, i)) {
+        s.bestTargetWave = static_cast<uint32_t>(std::clamp(i, 0, 999));
     }
 }
 
@@ -221,13 +225,15 @@ GameSettings SettingsStore::Sanitize(const GameSettings& raw) {
     out.sfxVolume = SanitizeFloat(raw.sfxVolume, def.sfxVolume, 0.0f, 1.0f);
     out.musicVolume = SanitizeFloat(raw.musicVolume, def.musicVolume, 0.0f, 1.0f);
 
-    out.gameMode = SanitizeEnum(raw.gameMode, static_cast<uint8_t>(GameMode::TargetSmash), def.gameMode);
+    out.gameMode = SanitizeEnum(raw.gameMode, static_cast<uint8_t>(GameMode::SuperhotTime), def.gameMode);
     out.opponent = SanitizeEnum(raw.opponent, static_cast<uint8_t>(OpponentId::Kong), def.opponent);
     out.machineFeed = SanitizeEnum(raw.machineFeed, static_cast<uint8_t>(BallFeedType::RandomMix), def.machineFeed);
     out.botReturnStyle = SanitizeEnum(raw.botReturnStyle, static_cast<uint8_t>(BotReturnStyle::Mixed), def.botReturnStyle);
     out.machineIntervalSec = SanitizeFloat(raw.machineIntervalSec, def.machineIntervalSec, 0.7f, 3.0f);
     out.setsToWin = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(raw.setsToWin), 1, 3));
     out.bestTopSpeedKmh = SanitizeFloat(raw.bestTopSpeedKmh, def.bestTopSpeedKmh, 0.0f, 350.0f);
+    out.bestRallyEver = static_cast<uint16_t>(std::clamp<int>(static_cast<int>(raw.bestRallyEver), 0, 9999));
+    out.bestTargetWave = static_cast<uint32_t>(std::clamp<uint32_t>(raw.bestTargetWave, 0u, 999u));
 
     return out;
 }
@@ -347,7 +353,9 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         "botReturnStyle=%u\n"
         "machineIntervalSec=%.3f\n"
         "setsToWin=%u\n"
-        "bestTopSpeedKmh=%.2f\n",
+        "bestTopSpeedKmh=%.2f\n"
+        "bestRallyEver=%u\n"
+        "bestTargetWave=%u\n",
         static_cast<double>(s.refreshRateHz),
         static_cast<double>(s.resolutionScale),
         static_cast<unsigned>(s.msaaSamples),
@@ -383,7 +391,9 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         static_cast<unsigned>(s.botReturnStyle),
         static_cast<double>(s.machineIntervalSec),
         static_cast<unsigned>(s.setsToWin),
-        static_cast<double>(s.bestTopSpeedKmh));
+        static_cast<double>(s.bestTopSpeedKmh),
+        static_cast<unsigned>(s.bestRallyEver),
+        static_cast<unsigned>(s.bestTargetWave));
 
     const bool flushOk = (std::fflush(f) == 0);
     const bool closeOk = (std::fclose(f) == 0);

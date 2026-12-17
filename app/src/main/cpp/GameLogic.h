@@ -19,6 +19,7 @@ public:
     void Initialize(const GameSettings& settings);
     void ResetMatch(const GameSettings& settings);
     void RecenterTable(const Vec3& hmdPosStage, const Quat& hmdRotStage, float tableHeight);
+    void StartInstantReplay();
 
     void Update(
         const FrameInput& input,
@@ -63,6 +64,26 @@ private:
     uint32_t targetWave_ = 1;
     uint32_t targetsDestroyed_ = 0;
     uint32_t waveTargetCount_ = 0;
+
+    struct ReplayFrame {
+        Vec3 ballPosTable{};
+        Vec3 ballVelTable{};
+        Vec3 aiPaddlePosTable{};
+        Quat aiPaddleRotTable = Quat::Identity();
+        float dtSec = 1.0f / 90.0f;
+    };
+    static constexpr uint32_t kReplayCapacity = 240; // ~3s a 4s de rally
+    std::array<ReplayFrame, kReplayCapacity> replayBuf_{};
+    uint32_t replayWriteIdx_ = 0;
+    uint32_t replayCount_ = 0;
+    bool replayPlaying_ = false;
+    float replayPlayCursor_ = 0.0f;
+    float replayElapsedSec_ = 0.0f;
+    char preReplayBanner_[64]{};
+
+    Vec3 prevHmdPosStage_{};
+    bool hasPrevHmdPos_ = false;
+    float superhotScaleSmooth_ = 0.14f;
 
     PaddleState ComputePlayerPaddleFromHand(const HandInput& hand, Hand whichHand, const GameSettings& s) const;
     void ProcessPhysicsEvents(

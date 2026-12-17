@@ -38,6 +38,7 @@ inline constexpr float kPaddleRadiusY = 0.079f;
 inline constexpr float kPaddleHalfThickness = 0.007f;
 
 inline constexpr uint32_t kMaxTrailPoints = 24;
+inline constexpr uint32_t kMaxPreviewPoints = 20;
 inline constexpr uint32_t kMaxImpactSparks = 8;
 inline constexpr uint32_t kMaxBreakableTargets = 10;
 inline constexpr uint32_t kMaxShatterShards = 48;
@@ -308,7 +309,8 @@ enum class GameMode : uint8_t {
     EndlessRally = 2,
     SmashPractice = 3,
     ServeBot = 4,
-    TargetSmash = 5
+    TargetSmash = 5,
+    SuperhotTime = 6
 };
 
 enum class TargetKind : uint8_t {
@@ -465,6 +467,8 @@ struct GameSettings {
     float machineIntervalSec = 1.5f;         // [0.7, 3.0]
     uint8_t setsToWin = 2;                   // Melhor de 3 (2) ou 5 (3)
     float bestTopSpeedKmh = 0.0f;            // Recorde historico de velocidade (km/h)
+    uint16_t bestRallyEver = 0;              // Recorde historico de rally
+    uint32_t bestTargetWave = 0;             // Recorde historico de onda no Targets
 };
 
 // ============================================================================
@@ -645,6 +649,14 @@ struct MatchState {
     float lastShotKmh = 0.0f;
     float lastShotRpm = 0.0f;
     SpinClass lastSpinClass = SpinClass::Flat;
+    float slowMoCharge = 1.0f;        // [0..1] carga do Time Slow (gatilho esquerdo)
+    bool slowMoActive = false;
+    float heroCharge = 0.0f;          // [0..1] carga do Hero Time (gatilho direito)
+    bool heroTimeActive = false;
+    float heroTimeLeftSec = 0.0f;
+    bool replayPlaying = false;
+    bool replayAvailable = false;
+    uint32_t currentTargetWave = 1;
     char statusBanner[64] = "READY TO SERVE";
 };
 
@@ -682,6 +694,11 @@ struct SceneRenderState {
     std::array<Vec3, kMaxTrailPoints> trailPointsStage{};
     uint32_t trailCount = 0;
     SpinClass trailSpinClass = SpinClass::Flat;
+
+    std::array<Vec3, kMaxPreviewPoints> trajectoryPreviewStage{};
+    uint32_t trajectoryPreviewCount = 0;
+    bool slowMoActive = false;
+    bool heroTimeActive = false;
 
     std::array<ImpactSpark, kMaxImpactSparks> sparks{};
     std::array<BreakableTarget, kMaxBreakableTargets> targets{};
@@ -758,6 +775,7 @@ struct UiActions {
     bool resetMatchRequested = false;
     bool recenterTableRequested = false;
     bool modeOrOpponentChanged = false;
+    bool replayRequested = false;
 
     bool emitHoverFeedback = false;
     bool emitClickFeedback = false;

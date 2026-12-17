@@ -1390,6 +1390,35 @@ struct Renderer::Impl {
             glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(lCount));
         }
 
+        // 4e-traj. Preview de Trajetoria 3D ("Linha de Mira" no Time Slow / Hero Time)
+        if (scene.trajectoryPreviewCount >= 2) {
+            const uint32_t ptCount = std::min<uint32_t>(scene.trajectoryPreviewCount, kMaxPreviewPoints);
+            const uint32_t segCount = std::min<uint32_t>(ptCount - 1, kMaxUiLines);
+            const Vec4 baseCol = scene.heroTimeActive
+                ? Vec4{1.0f, 0.78f, 0.15f, 0.98f}
+                : Vec4{0.10f, 0.95f, 1.0f, 0.95f};
+            for (uint32_t i = 0; i < segCount; ++i) {
+                const float fade = 1.0f - (static_cast<float>(i) / static_cast<float>(segCount)) * 0.65f;
+                const Vec3& p0 = scene.trajectoryPreviewStage[i];
+                const Vec3& p1 = scene.trajectoryPreviewStage[i + 1];
+                UiLineInstance& inst = uiLineInstances[i];
+                inst.startRad = {p0.x, p0.y, p0.z, 0.0045f};
+                inst.endPad = {p1.x, p1.y, p1.z, 0.0f};
+                inst.color = {baseCol.x, baseCol.y, baseCol.z, baseCol.w * fade};
+            }
+            glBindBuffer(GL_ARRAY_BUFFER, uiLineInstVbo);
+            glBufferSubData(GL_ARRAY_BUFFER, 0,
+                            static_cast<GLsizeiptr>(segCount * sizeof(UiLineInstance)),
+                            uiLineInstances.data());
+
+            UseProgramCached(sh.uiLine.id);
+            if (!sh.multiview && sh.uiLine.uViewIndex >= 0) {
+                glUniform1i(sh.uiLine.uViewIndex, viewIndex);
+            }
+            BindVaoCached(uiLineVao);
+            glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(segCount));
+        }
+
         // 4f. Manga Speedlines Perifericas (ultimo overlay 3D, zero enjoo VR)
         if (scene.animeSpeedLines &&
             scene.visualPreset != VisualPreset::TournamentClean &&

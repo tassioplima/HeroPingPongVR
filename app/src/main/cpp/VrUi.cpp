@@ -176,6 +176,7 @@ const char* GameModeShortName(GameMode mode) {
         case GameMode::SmashPractice:   return "ATTACK DBG";
         case GameMode::ServeBot:        return "SERVE BOT";
         case GameMode::TargetSmash:     return "TARGETS";
+        case GameMode::SuperhotTime:    return "SUPERHOT";
     }
     return "MATCH";
 }
@@ -323,6 +324,7 @@ enum WidgetId : int32_t {
     kPlayReset = 106,
     kPlayRecenter = 107,
     kPlayResume = 108,
+    kPlayReplay = 109,
 
     // PERF tab
     kPerfHz = 200,
@@ -607,6 +609,15 @@ void VrUi::BuildScoreboard(
     EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
                     0.0f, -0.030f, 0.0038f, modeTag, 0.030f, kColTextMuted, TextAlign::Center);
 
+    if (match.replayPlaying) {
+        EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                        0.0f, -0.088f, 0.0038f, "REPLAYING 0.3X", 0.025f, kColTextAmber, TextAlign::Center, 18);
+    } else if (match.replayAvailable &&
+               (match.phase == RallyPhase::PointOver || match.phase == RallyPhase::WaitingForServe)) {
+        EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                        0.0f, -0.088f, 0.0038f, "A/X: REPLAY 0.3X", 0.025f, kColTextCyan, TextAlign::Center, 20);
+    }
+
     // Bottom Speed HUD (Ball, Last Serve, Top Speed) & Rally / Best
     EmitQuad(outRenderList, b.origin + b.up * -0.165f + b.normal * 0.0025f,
              b.rot, {kBoardW - 0.08f, 0.072f}, kColDisplayBg);
@@ -634,6 +645,92 @@ void VrUi::BuildScoreboard(
                   static_cast<unsigned>(match.bestRally));
     EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
                     0.64f, -0.165f, 0.0038f, speedBuf, 0.032f, kColTextMuted, TextAlign::Right, 14);
+
+    // Barra Compacta de Poderes & Aviso (logo acima do placar, y = +0.258f)
+    {
+        constexpr float kPowerBarY = 0.258f;
+        constexpr float kPowerBarH = 0.074f;
+        constexpr float kTrackW = 0.670f;
+        constexpr float kTrackH = 0.050f;
+        constexpr float kSlowCx = -0.355f;
+        constexpr float kHeroCx = 0.355f;
+
+        constexpr Vec4 kColPowerBarBg{0.035f, 0.047f, 0.071f, 0.88f};
+        constexpr Vec4 kColPowerTrackBg{0.060f, 0.085f, 0.145f, 0.94f};
+        constexpr Vec4 kColSlowCyan{0.133f, 0.827f, 0.933f, 1.0f};   // #22D3EE
+        constexpr Vec4 kColHeroCrimson{1.000f, 0.165f, 0.251f, 1.0f}; // #FF2A40
+        constexpr Vec4 kColHeroGoldBright{1.000f, 0.840f, 0.220f, 1.0f};
+
+        const Vec3 pwrPos = b.origin + b.up * kPowerBarY + b.normal * 0.0040f;
+        EmitQuad(outRenderList, pwrPos, b.rot, {kBoardW, kPowerBarH}, kColPowerBarBg);
+
+        // 1. TIME SLOW (esquerda)
+        const float slowCharge = std::isfinite(match.slowMoCharge)
+                                     ? Clamp(match.slowMoCharge, 0.0f, 1.0f)
+                                     : 0.0f;
+        const int slowPct = std::clamp(static_cast<int>(std::lround(slowCharge * 100.0f)), 0, 100);
+
+        const Vec3 slowTrackPos = b.origin + b.right * kSlowCx + b.up * kPowerBarY + b.normal * 0.0052f;
+        EmitQuad(outRenderList, slowTrackPos, b.rot, {kTrackW, kTrackH}, kColPowerTrackBg);
+
+        const float slowFillW = kTrackW * slowCharge;
+        if (slowFillW > 0.002f) {
+            const float slowFillCx = (kSlowCx - kTrackW * 0.5f) + slowFillW * 0.5f;
+            const Vec4 slowFillCol{kColSlowCyan.x, kColSlowCyan.y, kColSlowCyan.z,
+                                   match.slowMoActive ? 0.58f : 0.34f};
+            const Vec3 slowFillPos = b.origin + b.right * slowFillCx + b.up * kPowerBarY + b.normal * 0.0062f;
+            EmitQuad(outRenderList, slowFillPos, b.rot, {slowFillW, kTrackH - 0.006f}, slowFillCol);
+        }
+
+        char slowBuf[24];
+        std::snprintf(slowBuf, sizeof(slowBuf), "L-TRIG SLOW %d%%", slowPct);
+        const Vec4 slowTextCol = match.slowMoActive
+                                     ? Vec4{0.620f, 0.990f, 1.000f, 1.0f}
+                                     : kColSlowCyan;
+        EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                        kSlowCx, kPowerBarY, 0.0075f, slowBuf, 0.028f, slowTextCol, TextAlign::Center, 18);
+
+        // 2. HERO TIME (direita)
+        const float heroChargeSafe = std::isfinite(match.heroCharge)
+                                         ? Clamp(match.heroCharge, 0.0f, 1.0f)
+                                         : 0.0f;
+        const float heroLeftSec = std::isfinite(match.heroTimeLeftSec)
+                                      ? std::max(0.0f, match.heroTimeLeftSec)
+                                      : 0.0f;
+        const float rawHeroFrac = match.heroTimeActive ? (heroLeftSec / 5.5f) : heroChargeSafe;
+        const float heroFrac = std::isfinite(rawHeroFrac) ? Clamp(rawHeroFrac, 0.0f, 1.0f) : 0.0f;
+
+        const Vec3 heroTrackPos = b.origin + b.right * kHeroCx + b.up * kPowerBarY + b.normal * 0.0052f;
+        EmitQuad(outRenderList, heroTrackPos, b.rot, {kTrackW, kTrackH}, kColPowerTrackBg);
+
+        const float heroFillW = kTrackW * heroFrac;
+        if (heroFillW > 0.002f) {
+            const float heroFillCx = (kHeroCx - kTrackW * 0.5f) + heroFillW * 0.5f;
+            Vec4 heroFillCol{kColTextAmber.x, kColTextAmber.y, kColTextAmber.z, 0.38f};
+            if (match.heroTimeActive) {
+                heroFillCol = {kColHeroCrimson.x, kColHeroCrimson.y, kColHeroCrimson.z, 0.62f};
+            } else if (heroChargeSafe >= 0.99f) {
+                heroFillCol = {kColTextAmber.x, kColTextAmber.y, kColTextAmber.z, 0.56f};
+            }
+            const Vec3 heroFillPos = b.origin + b.right * heroFillCx + b.up * kPowerBarY + b.normal * 0.0062f;
+            EmitQuad(outRenderList, heroFillPos, b.rot, {heroFillW, kTrackH - 0.006f}, heroFillCol);
+        }
+
+        char heroBuf[28];
+        Vec4 heroTextCol = kColTextAmber;
+        if (match.heroTimeActive) {
+            std::snprintf(heroBuf, sizeof(heroBuf), "HERO TIME! %.1fS", static_cast<double>(heroLeftSec));
+            heroTextCol = kColHeroGoldBright;
+        } else if (heroChargeSafe >= 0.99f) {
+            std::snprintf(heroBuf, sizeof(heroBuf), "R-TRIG: HERO READY!");
+            heroTextCol = kColHeroGoldBright;
+        } else {
+            const int heroPct = std::clamp(static_cast<int>(std::lround(heroChargeSafe * 100.0f)), 0, 100);
+            std::snprintf(heroBuf, sizeof(heroBuf), "R-TRIG HERO %d%%", heroPct);
+        }
+        EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                        kHeroCx, kPowerBarY, 0.0075f, heroBuf, 0.028f, heroTextCol, TextAlign::Center, 20);
+    }
 
     // Banner celebrativo de Novo Recorde de Velocidade (ex: "RECORDE 100 KMH! = GUEPARDO EM CACA!")
     if (match.recordCalloutTimerSec > 0.0f && match.recordCallout[0] != '\0') {
@@ -787,11 +884,19 @@ void VrUi::BuildMenuPanel(
     constexpr float kRowH6 = 0.048f;
     constexpr float kFullW = (kColR - kColL) + kColW;
 
+    const bool usesMachineInterval =
+        (inOutSettings.gameMode == GameMode::TrainingMachine ||
+         inOutSettings.gameMode == GameMode::SmashPractice);
+
     if (activeTab_ == 0) {
         addCellRect(kPlayMode, kColL, kRow4[0], kRowH4);
         addCellRect(kPlayOpponent, kColR, kRow4[0], kRowH4);
         addCellRect(kPlayFeed, kColL, kRow4[1], kRowH4);
-        addStepperRects(kPlayIntervalDec, kPlayIntervalInc, kColR, kRow4[1], kRowH4);
+        if (usesMachineInterval) {
+            addStepperRects(kPlayIntervalDec, kPlayIntervalInc, kColR, kRow4[1], kRowH4);
+        } else {
+            addCellRect(kPlayReplay, kColR, kRow4[1], kRowH4);
+        }
         addCellRect(kPlaySets, kColL, kRow4[2], kRowH4);
         addCellRect(kPlayReset, kColR, kRow4[2], kRowH4);
         addCellRect(kPlayRecenter, kColL, kRow4[3], kRowH4);
@@ -859,7 +964,7 @@ void VrUi::BuildMenuPanel(
 
             // PLAY
             case kPlayMode:
-                inOutSettings.gameMode = static_cast<GameMode>((static_cast<uint8_t>(inOutSettings.gameMode) + 1) % 6);
+                inOutSettings.gameMode = static_cast<GameMode>((static_cast<uint8_t>(inOutSettings.gameMode) + 1) % 7);
                 outActions.modeOrOpponentChanged = true;
                 settingsChanged = true;
                 break;
@@ -885,6 +990,10 @@ void VrUi::BuildMenuPanel(
             case kPlayIntervalInc:
                 inOutSettings.machineIntervalSec += 0.1f;
                 settingsChanged = true;
+                break;
+            case kPlayReplay:
+                outActions.replayRequested = true;
+                menuOpen_ = false;
                 break;
             case kPlaySets:
                 inOutSettings.setsToWin = static_cast<uint8_t>((inOutSettings.setsToWin % 3) + 1);
@@ -1143,9 +1252,15 @@ void VrUi::BuildMenuPanel(
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPlayFeed,
                   kColL, kRow4[1], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
 
-        std::snprintf(lbl, sizeof(lbl), "INT: %.1FS", static_cast<double>(inOutSettings.machineIntervalSec));
-        AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPlayIntervalDec, kPlayIntervalInc,
-                   kColR, kRow4[1], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_);
+        if (usesMachineInterval) {
+            std::snprintf(lbl, sizeof(lbl), "INT: %.1FS", static_cast<double>(inOutSettings.machineIntervalSec));
+            AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPlayIntervalDec, kPlayIntervalInc,
+                       kColR, kRow4[1], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_);
+        } else {
+            AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPlayReplay,
+                      kColR, kRow4[1], kColW, kRowH4, "REPLAY 0.3X", 0.022f, hoveredWidgetId_,
+                      kColBtnIdle, kColBtnHover, kColTextCyan);
+        }
 
         std::snprintf(lbl, sizeof(lbl), "SETS: %u (BO%u)",
                       static_cast<unsigned>(inOutSettings.setsToWin),
