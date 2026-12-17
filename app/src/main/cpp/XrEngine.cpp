@@ -195,6 +195,11 @@ struct XrEngine::Impl {
     std::array<OneEuroVec3, 2> linearVelFilter{};
     std::array<OneEuroVec3, 2> angularVelFilter{};
 
+    // Auto-recenter da mesa ao segurar botao Meta do controle direito (ou 1o frame focado)
+    bool recenterPending = false;
+    XrTime recenterChangeTime = 0;
+    bool initialRecenterPending = true;
+
     // Cached Quest extension state & desired preferences (reapplied on XR_SESSION_STATE_READY)
     FoveationMode currentFoveation = FoveationMode::HighTop;
     FoveationMode desiredFoveation = FoveationMode::HighTop;
@@ -1053,6 +1058,15 @@ bool XrEngine::PollEvents(bool& outShouldRender, bool& outExitRequested) {
                 }
                 break;
             }
+            case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING: {
+                const auto* ev = reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(&eventData);
+                HPP_LOGI("Reference space recenter pending (type=%d, changeTime=%lld)",
+                         static_cast<int>(ev->referenceSpaceType),
+                         static_cast<long long>(ev->changeTime));
+                impl_->recenterPending = true;
+                impl_->recenterChangeTime = ev->changeTime;
+                break;
+            }
             case XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB: {
                 const auto* ev = reinterpret_cast<const XrEventDataDisplayRefreshRateChangedFB*>(&eventData);
                 if (ev->toDisplayRefreshRate > 0.0f) {
@@ -1144,16 +1158,35 @@ bool XrEngine::BeginFrame(FrameInput& outInput, FrameRenderTarget& outTarget,
     }
 
     // Locate HMD pose in stage space
+    outInput.recenterRequested = false;
+    bool hmdPoseValid = false;
     {
         auto hmdLoc = MakeXr<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
         if (XR_SUCCEEDED(xrLocateSpace(impl_->viewSpace, impl_->stageSpace,
                                        impl_->frameState.predictedDisplayTime, &hmdLoc))) {
-            if ((hmdLoc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {
+            const bool posOk = (hmdLoc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
+            const bool rotOk = (hmdLoc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
+            if (posOk) {
                 outInput.hmdPos = ToVec3(hmdLoc.pose.position);
             }
-            if ((hmdLoc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
+            if (rotOk) {
                 outInput.hmdRot = ToQuat(hmdLoc.pose.orientation);
             }
+            hmdPoseValid = posOk && rotOk;
+        }
+    }
+
+    if (sessionFocused && hmdPoseValid) {
+        const bool pendingReady =
+            impl_->recenterPending &&
+            (impl_->recenterChangeTime == 0 ||
+             impl_->frameState.predictedDisplayTime >= impl_->recenterChangeTime);
+        if (pendingReady || impl_->initialRecenterPending) {
+            outInput.recenterRequested = true;
+            impl_->recenterPending = false;
+            impl_->recenterChangeTime = 0;
+            impl_->initialRecenterPending = false;
+            HPP_LOGI("Applying automatic table recenter in front of HMD");
         }
     }
 

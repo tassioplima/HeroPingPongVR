@@ -466,6 +466,7 @@ struct FrameInput {
     double predictedDisplayTimeSec = 0.0;
     float deltaTimeSec = 1.0f / 90.0f;
     bool sessionFocused = true;
+    bool recenterRequested = false;
     Vec3 hmdPos{0.0f, 1.60f, 0.30f};
     Quat hmdRot = Quat::Identity();
     HandInput hands[2]{}; // [0]=Left, [1]=Right

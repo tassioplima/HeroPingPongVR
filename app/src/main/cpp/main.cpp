@@ -213,6 +213,11 @@ void android_main(struct android_app* app) {
             uiActions = hpp::UiActions{};
 
             if (shouldRender) {
+                if (frameInput.recenterRequested) {
+                    gameLogic.RecenterTable(
+                        frameInput.hmdPos, frameInput.hmdRot, settings.tableHeight);
+                }
+
                 // 1. Atualizar UI diegetica 3D e processar acoes imediatas
                 vrUi.UpdateAndBuild(
                     frameInput,

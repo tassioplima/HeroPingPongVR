@@ -834,7 +834,7 @@ struct Renderer::Impl {
         obj.uMaterialParams = {0.0f, isYuasa ? 0.38f : 0.0f, 0.0f, 0.0f}; // Cabo madeira flared
         DrawMeshToon(sh, paddleHandleMesh, obj, false, viewIndex);
 
-        if (scene.offhandVisible) {
+        if (scene.offhandVisible && !(scene.ballStage.active && scene.ballStage.heldForServe)) {
             obj.uModel = Mat4::TRS(scene.offhandPosStage, scene.offhandRotStage, {0.022f, 0.022f, 0.055f});
             obj.uMaterialParams = {0.0f, 0.35f, 0.5f, 0.0f};
             obj.uAccentColor = {0.2f, 0.9f, 1.0f, 1.0f};
