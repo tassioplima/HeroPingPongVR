@@ -461,6 +461,7 @@ struct GameSettings {
     uint8_t slowMoMode = 1;                  // 0=4s, 1=12s (LONG), 2=INFINITE
     bool autoHighlightReplay = true;         // Auto-replay 3D slow-mo em rallies epicos/smashes
     bool showShotHud = true;
+    uint8_t glassDropSpeed = 0;              // BREAK GLASS queda da bola: 0=SLOW 1=FLOAT 2=NORMAL
     bool infiniteHero = false;               // ULT infinita: Hero Time sempre 100%, gatilho direito liga/desliga                 // Painel km/h + RPM preso na visao (OFF = gravacao limpa p/ overlay no PC)
     bool oneControllerMode = false;
 
@@ -515,6 +516,7 @@ struct HandInput {
     bool triggerJustPressed = false;
     bool triggerJustReleased = false;
     bool primaryBtnJustPressed = false;   // A / X
+    bool primaryBtnDown = false;          // A / X segurado
     bool secondaryBtnJustPressed = false; // B / Y
     bool menuJustPressed = false;
 };
@@ -597,6 +599,9 @@ struct BallState {
     float fireIntensity = 0.0f;
     // Hero Time + bola em chamas (minha raquetada): atravessa a rede abrindo um buraco queimado
     bool pierceNet = false;
+    // BREAK GLASS: bola alimentada cai flutuando (gravidade reduzida so nela, sem slow-mo no resto);
+    // volta a 1.0 na primeira raquetada
+    float gravityScale = 1.0f;
 };
 
 enum class PhysicsEventType : uint8_t {

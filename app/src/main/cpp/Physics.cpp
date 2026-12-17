@@ -132,7 +132,7 @@ inline void StepAeroCore(
     float spinMultiplier,
     float airDragScale)
 {
-    Vec3 acc{0.0f, -kGravity, 0.0f};
+    Vec3 acc{0.0f, -kGravity * Clamp(ball.gravityScale, 0.1f, 1.0f), 0.0f};
 
     const float speed = Length(ball.vel);
     if (speed > 1e-5f) {
@@ -237,6 +237,7 @@ void Physics::ResetBall(BallState& ball, const Vec3& pos, const Vec3& vel, const
     ball.visualRot = Quat::Identity();
     ball.active = true;
     ball.heldForServe = false;
+    ball.gravityScale = 1.0f;
     ClampBallKinematics(ball);
 
     accumulator_ = 0.0f;
@@ -570,6 +571,7 @@ PhysicsStepResult Physics::StepFrame(
             if (SweptBallVsPaddle(ball, sub0, sub1, kPhysicsDt, spinMult, ev)) {
                 ev.type = eventType;
                 cooldown = 0.08f;
+                ball.gravityScale = 1.0f; // rebatida: fisica normal a partir daqui
                 PushEvent(result, ev);
             }
         };
