@@ -256,6 +256,84 @@ Quat QuatAimDir(const Vec3& fromAxisLocal, const Vec3& targetDir) {
     return Quat::FromAxisAngle(Normalized(Cross(f, t)), std::acos(Clamp(d, -1.0f, 1.0f)));
 }
 
+Quat QuatFromBasis(const Vec3& xAxis, const Vec3& yAxis, const Vec3& zAxis) {
+    const float m00 = xAxis.x, m10 = xAxis.y, m20 = xAxis.z;
+    const float m01 = yAxis.x, m11 = yAxis.y, m21 = yAxis.z;
+    const float m02 = zAxis.x, m12 = zAxis.y, m22 = zAxis.z;
+    const float trace = m00 + m11 + m22;
+    Quat q{};
+    if (trace > 0.0f) {
+        const float s = 2.0f * std::sqrt(std::max(1e-6f, trace + 1.0f));
+        q.w = 0.25f * s;
+        q.x = (m21 - m12) / s;
+        q.y = (m02 - m20) / s;
+        q.z = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        const float s = 2.0f * std::sqrt(std::max(1e-6f, 1.0f + m00 - m11 - m22));
+        q.w = (m21 - m12) / s;
+        q.x = 0.25f * s;
+        q.y = (m01 + m10) / s;
+        q.z = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        const float s = 2.0f * std::sqrt(std::max(1e-6f, 1.0f + m11 - m00 - m22));
+        q.w = (m02 - m20) / s;
+        q.x = (m01 + m10) / s;
+        q.y = 0.25f * s;
+        q.z = (m12 + m21) / s;
+    } else {
+        const float s = 2.0f * std::sqrt(std::max(1e-6f, 1.0f + m22 - m00 - m11));
+        q.w = (m10 - m01) / s;
+        q.x = (m02 + m20) / s;
+        q.y = (m12 + m21) / s;
+        q.z = 0.25f * s;
+    }
+    return q.Normalized();
+}
+
+Mat4 ComputeAnimeBallModel(const BallState& ball, float timeSec, float* outSpinFactor = nullptr) {
+    const float spinMag = Length(ball.spinRadPerSec);
+    const float speed = Length(ball.vel);
+    if (ball.heldForServe || (spinMag < 105.0f && speed < 10.0f)) {
+        if (outSpinFactor) *outSpinFactor = 0.0f;
+        return Mat4::TRS(ball.pos, ball.visualRot, {1.0f, 1.0f, 1.0f});
+    }
+
+    const float spinFactor = Clamp((spinMag - 105.0f) / 360.0f, 0.0f, 1.0f);
+    const float speedFactor = Clamp((speed - 9.0f) / 22.0f, 0.0f, 1.0f);
+    if (outSpinFactor) *outSpinFactor = spinFactor;
+
+    const Vec3 velDir = (speed > 0.25f) ? (ball.vel / speed) : Vec3{0.0f, 0.0f, 1.0f};
+    Vec3 xAxis{1.0f, 0.0f, 0.0f};
+    Vec3 yAxis{0.0f, 1.0f, 0.0f};
+    Vec3 zAxis{0.0f, 0.0f, 1.0f};
+
+    if (spinFactor > 0.05f) {
+        yAxis = Normalized(ball.spinRadPerSec);
+        Vec3 xCand = velDir - yAxis * Dot(velDir, yAxis);
+        if (LengthSq(xCand) < 1e-4f) {
+            const Vec3 ref = (std::abs(yAxis.y) < 0.9f) ? Vec3{0.0f, 1.0f, 0.0f} : Vec3{1.0f, 0.0f, 0.0f};
+            xCand = Cross(ref, yAxis);
+        }
+        xAxis = Normalized(xCand);
+        zAxis = Normalized(Cross(xAxis, yAxis));
+    } else {
+        xAxis = velDir;
+        const Vec3 ref = (std::abs(xAxis.y) < 0.9f) ? Vec3{0.0f, 1.0f, 0.0f} : Vec3{1.0f, 0.0f, 0.0f};
+        zAxis = Normalized(Cross(xAxis, ref));
+        yAxis = Normalized(Cross(zAxis, xAxis));
+    }
+
+    const float sAxis = Clamp(1.0f - 0.17f * spinFactor, 0.76f, 1.28f);
+    const float wobble = std::sin(timeSec * (48.0f + 38.0f * spinFactor)) * 0.11f * spinFactor;
+    const float sEq1 = Clamp(1.0f + 0.14f * spinFactor + 0.10f * speedFactor + wobble, 0.76f, 1.28f);
+    const float sEq2 = Clamp(1.0f + 0.11f * spinFactor - 0.04f * speedFactor - wobble * 0.65f, 0.76f, 1.28f);
+
+    const Quat deformRot = QuatFromBasis(xAxis, yAxis, zAxis);
+    const Quat localSpin = deformRot.Conjugate() * ball.visualRot.Normalized();
+    return Mat4::TRS(ball.pos, deformRot, {sEq1, sAxis, sEq2}) *
+           Mat4::TRS({}, localSpin, {1.0f, 1.0f, 1.0f});
+}
+
 GLuint CompileShader(GLenum type, const char* prefix, const char* source, const char* debugName) {
     const GLuint shader = glCreateShader(type);
     if (!shader) return 0;
@@ -890,7 +968,8 @@ struct Renderer::Impl {
         }
 
         // 1b. Bola 40+ ABS (matType = 4: Selective Color no MangaBW + brilho flamejante no YuasaInk)
-        const Mat4 ballModel = Mat4::TRS(scene.ballStage.pos, scene.ballStage.visualRot);
+        float ballSpinFactor = 0.0f;
+        const Mat4 ballModel = ComputeAnimeBallModel(scene.ballStage, timeSec, &ballSpinFactor);
         if (scene.ballStage.active || scene.ballStage.heldForServe) {
             Vec4 ballBaseTint = tokens.ballColor;
             Vec4 ballGlowCol = tokens.ballColor;
@@ -918,6 +997,9 @@ struct Renderer::Impl {
             } else if (isSuperhot) {
                 ballGlowCol = {1.00f, 0.682f, 0.098f, 1.0f}; // #FFAE19 brilho dourado-laranja
                 ballGlowPower = 0.24f;
+            }
+            if (!scene.ballStage.onFire && ballSpinFactor > 0.25f) {
+                ballRim += 0.45f * ballSpinFactor;
             }
             obj.uModel = ballModel;
             obj.uMaterialParams = {4.0f, ballRim, 0.0f, ballGlowPower};

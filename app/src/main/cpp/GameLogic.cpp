@@ -833,6 +833,18 @@ void GameLogic::ProcessPhysicsEvents(
                     fireTrig.sweetSpot = ev.sweetSpot;
                     PushAudio(out, fireTrig);
                 }
+                if (ev.spinRpm >= 1650.0f || ev.tangentialSpeed >= 2.2f) {
+                    AudioTrigger spinTrig{};
+                    spinTrig.cue = AudioCueType::SpinWhir;
+                    spinTrig.intensity = Clamp(
+                        std::max((ev.spinRpm - 1400.0f) / 3400.0f, (ev.tangentialSpeed - 1.8f) / 4.5f),
+                        0.35f, 1.0f);
+                    spinTrig.spinNorm = Clamp(ev.spinRpm / 5200.0f, 0.15f, 1.0f);
+                    spinTrig.pan = pan;
+                    spinTrig.distanceM = dist;
+                    spinTrig.sweetSpot = ev.sweetSpot;
+                    PushAudio(out, spinTrig);
+                }
 
                 const Hand offhandHand = (s.dominantHand == Hand::Right) ? Hand::Left : Hand::Right;
                 Hand hitHand = s.dominantHand;
@@ -852,6 +864,13 @@ void GameLogic::ProcessPhysicsEvents(
                     heroHp.durationSec = 0.045f;
                     heroHp.frequencyHz = 220.0f;
                     PushHaptic(out, heroHp);
+                } else if (s.hapticsEnabled && ev.spinRpm >= 2200.0f) {
+                    HapticPulse spinHp{};
+                    spinHp.hand = hitHand;
+                    spinHp.amplitude = 0.45f;
+                    spinHp.durationSec = 0.030f;
+                    spinHp.frequencyHz = 260.0f;
+                    PushHaptic(out, spinHp);
                 }
 
                 if (match_.heroTimeActive) {
@@ -970,6 +989,16 @@ void GameLogic::ProcessPhysicsEvents(
                 trig.distanceM = dist;
                 trig.sweetSpot = ev.sweetSpot;
                 PushAudio(out, trig);
+                if (ev.spinRpm >= 2600.0f) {
+                    AudioTrigger spinTrig{};
+                    spinTrig.cue = AudioCueType::SpinWhir;
+                    spinTrig.intensity = Clamp((ev.spinRpm - 2200.0f) / 3500.0f, 0.28f, 0.78f);
+                    spinTrig.spinNorm = Clamp(ev.spinRpm / 5500.0f, 0.2f, 1.0f);
+                    spinTrig.pan = pan;
+                    spinTrig.distanceM = dist;
+                    spinTrig.sweetSpot = ev.sweetSpot;
+                    PushAudio(out, spinTrig);
+                }
 
                 SpawnSpark(
                     posStage,

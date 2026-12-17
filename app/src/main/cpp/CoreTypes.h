@@ -388,7 +388,8 @@ enum class AudioCueType : uint8_t {
     UiClick = 10,
     MatchVictory = 11,
     GlassShatter = 12,
-    HeroSparkFire = 13
+    HeroSparkFire = 13,
+    SpinWhir = 14
 };
 
 // ============================================================================

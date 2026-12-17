@@ -98,6 +98,28 @@ struct Voice {
     uint32_t flamePeakSamples = 1;
     float flameCrackleSmooth = 1.0f;
     dsp::SvfFilter flameBpFilter{};
+
+    // Síntese dedicada para SpinWhir (raspar da borracha 0..95 ms + zumbido aerodinâmico 0..640 ms)
+    bool useSpinWhir = false;
+    uint32_t spinZipSamples = 1;
+    uint32_t spinZipAttackSamples = 1;
+    float spinZipAmp = 0.0f;
+    float spinZipPitchVar = 1.0f;
+    dsp::SvfFilter spinZipBpFilter{};
+
+    float spinF0Start = 320.0f;
+    float spinF0End = 270.0f;
+    float spinNormVal = 0.5f;
+    float spinPhase0 = 0.0f;
+    float spinPhase1 = 0.0f;
+    float spinLfoPhase = 0.0f;
+    float spinLfoInc = 0.0f;
+    float spinToneAmp = 0.0f;
+    float spinVortexAmp = 0.0f;
+    float spinVortexFcStart = 900.0f;
+    float spinVortexFcEnd = 720.0f;
+    uint32_t spinWhirAttackSamples = 1;
+    dsp::SvfFilter spinVortexBpFilter{};
 };
 
 void ResetVoice(Voice& v) {
@@ -140,6 +162,25 @@ void ResetVoice(Voice& v) {
     v.flamePeakSamples = 1;
     v.flameCrackleSmooth = 1.0f;
     v.flameBpFilter.Reset();
+    v.useSpinWhir = false;
+    v.spinZipSamples = 1;
+    v.spinZipAttackSamples = 1;
+    v.spinZipAmp = 0.0f;
+    v.spinZipPitchVar = 1.0f;
+    v.spinZipBpFilter.Reset();
+    v.spinF0Start = 320.0f;
+    v.spinF0End = 270.0f;
+    v.spinNormVal = 0.5f;
+    v.spinPhase0 = 0.0f;
+    v.spinPhase1 = 0.0f;
+    v.spinLfoPhase = 0.0f;
+    v.spinLfoInc = 0.0f;
+    v.spinToneAmp = 0.0f;
+    v.spinVortexAmp = 0.0f;
+    v.spinVortexFcStart = 900.0f;
+    v.spinVortexFcEnd = 720.0f;
+    v.spinWhirAttackSamples = 1;
+    v.spinVortexBpFilter.Reset();
 }
 
 inline float DecayFromTau(float tauSec, float sr) {
@@ -211,7 +252,8 @@ void TriggerVoice(Voice& v, const AudioTrigger& t, float sr, uint32_t seed) {
         case AudioCueType::FloorBounce:
         case AudioCueType::SmashImpact:
         case AudioCueType::GlassShatter:
-        case AudioCueType::HeroSparkFire: {
+        case AudioCueType::HeroSparkFire:
+        case AudioCueType::SpinWhir: {
             constexpr float kRefDist = 0.85f;
             distAtten = Clamp(kRefDist / (kRefDist + 0.55f * std::max(0.0f, distM - kRefDist)),
                               0.15f, 1.0f);
@@ -457,6 +499,42 @@ void TriggerVoice(Voice& v, const AudioTrigger& t, float sr, uint32_t seed) {
             v.flameBpFilter.SetCoeffs(200.0f, 1.50f, sr);
             break;
         }
+
+        case AudioCueType::SpinWhir: {
+            cueGain = 0.42f + 0.48f * intensity;
+            v.useSpinWhir = true;
+            v.spinNormVal = spinNorm;
+
+            // Fase 1: Raspar da borracha / "ZIP!" do slice (0..95 ms), sweep 1100 Hz -> 3400 Hz
+            v.spinZipSamples = MsToSamples(95.0f, sr);
+            v.spinZipAttackSamples = MsToSamples(3.5f, sr);
+            v.spinZipAmp = (0.40f + 0.42f * spinNorm) * (0.65f + 0.35f * intensity);
+            v.spinZipPitchVar = pitchVar;
+            v.spinZipBpFilter.SetCoeffs(1100.0f * pitchVar, 1.85f, sr);
+
+            // Fase 2: Zumbido aerodinâmico da bola girando no ar (0..640 ms)
+            v.totalSamples = MsToSamples(640.0f, sr);
+            v.spinWhirAttackSamples = MsToSamples(18.0f, sr);
+
+            const float f0Base = (260.0f + 380.0f * spinNorm) * pitchVar;
+            v.spinF0Start = Clamp(f0Base, 240.0f, 670.0f);
+            v.spinF0End = Clamp(f0Base * 0.84f, 200.0f, 590.0f);
+
+            const float flutterHz = 28.0f + 28.0f * spinNorm;
+            v.spinLfoPhase = 0.0f;
+            v.spinLfoInc = kTwoPi * flutterHz / v.voiceSampleRate;
+
+            v.spinPhase0 = 0.0f;
+            v.spinPhase1 = 0.0f;
+            v.spinToneAmp = (0.24f + 0.24f * spinNorm) * (0.60f + 0.40f * intensity);
+
+            const float vortexStart = Clamp(650.0f + 1150.0f * spinNorm, 650.0f, 1800.0f);
+            v.spinVortexFcStart = vortexStart;
+            v.spinVortexFcEnd = Clamp(vortexStart * 0.78f, 650.0f, 1800.0f);
+            v.spinVortexAmp = (0.26f + 0.32f * spinNorm) * (0.60f + 0.40f * intensity);
+            v.spinVortexBpFilter.SetCoeffs(v.spinVortexFcStart, 1.35f, sr);
+            break;
+        }
     }
 
     const float finalGain = cueGain * distAtten;
@@ -567,6 +645,72 @@ inline float SynthesizeVoiceSample(Voice& v) {
         const float tailEnv = std::exp(-2.6f * std::max(0.0f, normT - 0.14f));
         const float flameOut = std::tanh(bpFlame * 2.2f) * 0.72f;
         sum += flameOut * v.flameNoiseAmp * fAttack * tailEnv;
+    }
+
+    if (v.useSpinWhir) {
+        const float normT = static_cast<float>(sIdx) / static_cast<float>(v.totalSamples);
+
+        // Fase 1: Raspar da borracha / "ZIP!" do slice (0..95 ms)
+        float zipOut = 0.0f;
+        if (sIdx < v.spinZipSamples) {
+            const float tZip = static_cast<float>(sIdx) / static_cast<float>(v.spinZipSamples);
+            if ((sIdx & 3u) == 0u) {
+                const float fcZip = (1100.0f * std::pow(3400.0f / 1100.0f, Clamp(tZip, 0.0f, 1.0f))) *
+                                    v.spinZipPitchVar;
+                v.spinZipBpFilter.SetCoeffs(fcZip, 1.85f, v.voiceSampleRate);
+            }
+            const float zipNoise = NextWhiteNoise(v.rngState);
+            const float bpZip = v.spinZipBpFilter.ProcessBandpass(zipNoise);
+            const float zipAttack = (sIdx < v.spinZipAttackSamples)
+                ? (static_cast<float>(sIdx + 1u) / static_cast<float>(v.spinZipAttackSamples))
+                : 1.0f;
+            const float zipEndFade = (tZip > 0.78f)
+                ? Clamp((1.0f - tZip) / 0.22f, 0.0f, 1.0f)
+                : 1.0f;
+            const float zipEnv = zipAttack * std::exp(-3.6f * tZip) * zipEndFade;
+            zipOut = bpZip * v.spinZipAmp * zipEnv * 1.45f;
+        }
+
+        // Fase 2: Zumbido aerodinâmico da bola girando no ar (0..640 ms)
+        const float lfo = std::sin(v.spinLfoPhase);
+        v.spinLfoPhase += v.spinLfoInc;
+        if (v.spinLfoPhase >= kTwoPi) v.spinLfoPhase -= kTwoPi;
+
+        const float f0 = v.spinF0Start + (v.spinF0End - v.spinF0Start) * normT;
+        const float fmMod = 1.0f + (0.032f + 0.034f * v.spinNormVal) * lfo;
+        const float instFreq = f0 * fmMod;
+        const float inc0 = kTwoPi * instFreq / v.voiceSampleRate;
+        const float inc1 = inc0 * 2.0f;
+
+        const float fundOsc = std::sin(v.spinPhase0);
+        const float harmOsc = std::sin(v.spinPhase1) * (0.20f + 0.14f * v.spinNormVal);
+        v.spinPhase0 += inc0;
+        if (v.spinPhase0 >= kTwoPi) v.spinPhase0 -= kTwoPi;
+        v.spinPhase1 += inc1;
+        if (v.spinPhase1 >= kTwoPi) v.spinPhase1 -= kTwoPi;
+
+        const float amDepth = 0.24f + 0.16f * v.spinNormVal;
+        const float amMod = 1.0f - amDepth * (0.5f - 0.5f * lfo);
+
+        if ((sIdx & 15u) == 0u) {
+            const float fcVortex = v.spinVortexFcStart +
+                (v.spinVortexFcEnd - v.spinVortexFcStart) * normT;
+            v.spinVortexBpFilter.SetCoeffs(fcVortex, 1.35f, v.voiceSampleRate);
+        }
+        const float vortexNoise = NextWhiteNoise(v.rngState);
+        const float bpVortex = v.spinVortexBpFilter.ProcessBandpass(vortexNoise);
+        const float vortexOut = bpVortex * v.spinVortexAmp * (0.80f + 0.20f * lfo);
+
+        const float whirAttack = (sIdx < v.spinWhirAttackSamples)
+            ? (static_cast<float>(sIdx + 1u) / static_cast<float>(v.spinWhirAttackSamples))
+            : 1.0f;
+        const float whirDecay = std::exp(-2.65f * normT) * (1.0f - 0.18f * normT);
+        const float whirEnv = whirAttack * whirDecay;
+
+        const float toneOut = (fundOsc + harmOsc) * v.spinToneAmp * amMod;
+        const float phase2Out = (toneOut + vortexOut) * whirEnv;
+
+        sum += std::tanh((zipOut + phase2Out) * 1.15f) * 0.82f;
     }
 
     // Fade-out de segurança nos últimos 64 samples para evitar clique de truncamento
@@ -701,7 +845,7 @@ struct AudioEngine::Impl {
 
                 self->musicSynth.OnAudioTrigger(trig);
 
-                if (trig.cue == AudioCueType::PaddleHit) {
+                if (trig.cue == AudioCueType::PaddleHit || trig.cue == AudioCueType::SpinWhir) {
                     self->sfxEnv = std::max(self->sfxEnv, 0.18f * sfxDuckScale);
                 } else if (trig.cue == AudioCueType::SmashImpact ||
                            trig.cue == AudioCueType::GlassShatter ||
