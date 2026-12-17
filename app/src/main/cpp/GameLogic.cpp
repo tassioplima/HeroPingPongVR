@@ -225,6 +225,8 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
     replayPlaying_ = false;
     replayPlayCursor_ = 0.0f;
     replayElapsedSec_ = 0.0f;
+    autoReplayPending_ = false;
+    autoReplayDelaySec_ = 0.0f;
     if (modeChanged) {
         replayWriteIdx_ = 0;
         replayCount_ = 0;
@@ -354,6 +356,32 @@ void GameLogic::AdvanceServer(const GameSettings& s) {
 void GameLogic::AwardPoint(MatchSide winner, const char* reason, const GameSettings& s, GameStepOutput& out) {
     if (match_.phase == RallyPhase::PointOver || match_.phase == RallyPhase::MatchOver) {
         return;
+    }
+
+    // Avalia se o rally encerrado foi um HIGHLIGHT EPICO para disparo de Auto-Replay 3D
+    const uint16_t endedRally = match_.currentRally;
+    const bool allowAutoReplayMode =
+        IsMatchRulesMode(match_.mode) || (match_.mode == GameMode::EndlessRally);
+    if (s.autoHighlightReplay && allowAutoReplayMode && replayCount_ >= 18) {
+        const bool epicRally = (endedRally >= 4);
+        const bool epicSmash = (endedRally >= 2 && match_.lastShotKmh >= 82.0f);
+        const bool epicHero = (endedRally >= 2 && match_.heroTimeActive);
+        const bool epicRecord = (endedRally >= 2 && match_.recordCalloutTimerSec >= 4.0f);
+        if (epicRally || epicSmash || epicHero || epicRecord) {
+            autoReplayPending_ = true;
+            autoReplayDelaySec_ = 0.55f;
+            if (epicHero) {
+                std::snprintf(autoReplayBanner_, sizeof(autoReplayBanner_), "HERO HIGHLIGHT! (A:SKIP)");
+            } else if (epicRecord) {
+                std::snprintf(autoReplayBanner_, sizeof(autoReplayBanner_), "RECORD REPLAY! (A:SKIP)");
+            } else if (epicSmash) {
+                std::snprintf(autoReplayBanner_, sizeof(autoReplayBanner_), "SMASH REPLAY %dKMH (A:SKIP)",
+                              static_cast<int>(std::lround(match_.lastShotKmh)));
+            } else {
+                std::snprintf(autoReplayBanner_, sizeof(autoReplayBanner_), "EPIC %u-HIT REPLAY! (A:SKIP)",
+                              static_cast<unsigned>(endedRally));
+            }
+        }
     }
 
     if (!IsMatchRulesMode(match_.mode)) {
@@ -1191,6 +1219,20 @@ void GameLogic::Update(
     } else {
         playerOffhandPaddleCurr_.linearVel = {};
         playerOffhandPaddleCurr_.angularVel = {};
+    }
+
+    // Auto-Replay inteligente para rallies epicos / smashes / recordes
+    if (autoReplayPending_ && !replayPlaying_ && !uiBlocksGameplay) {
+        autoReplayDelaySec_ -= dt;
+        if (autoReplayDelaySec_ <= 0.0f) {
+            autoReplayPending_ = false;
+            if (replayCount_ >= 12) {
+                StartInstantReplay();
+                if (replayPlaying_) {
+                    SetBanner(match_, autoReplayBanner_);
+                }
+            }
+        }
     }
 
     // Disparo do Replay Instantaneo 3D no VR (A / X na mao dominante)

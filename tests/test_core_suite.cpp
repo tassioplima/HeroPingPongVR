@@ -1018,6 +1018,7 @@ void TestGameLogic(TestContext& ctx) {
         GameSettings s{};
         s.gameMode = GameMode::Match;
         s.setsToWin = 2; // Melhor de 3
+        s.autoHighlightReplay = false; // Teste sintetico de 35 pontos sem aguardar replay slow-mo
         GameLogic gl;
         gl.Initialize(s);
 

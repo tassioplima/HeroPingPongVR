@@ -441,6 +441,7 @@ struct GameSettings {
     float airDragScale = 1.0f;               // [0.8, 1.2]
     float ballSpeedScale = 1.0f;             // [0.50, 1.20] velocidade global da bola
     uint8_t slowMoMode = 1;                  // 0=4s, 1=12s (LONG), 2=INFINITE
+    bool autoHighlightReplay = true;         // Auto-replay 3D slow-mo em rallies epicos/smashes
     bool oneControllerMode = false;
 
     // Raquete & Ergonomia

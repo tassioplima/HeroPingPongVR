@@ -79,6 +79,9 @@ private:
     bool replayPlaying_ = false;
     float replayPlayCursor_ = 0.0f;
     float replayElapsedSec_ = 0.0f;
+    bool autoReplayPending_ = false;
+    float autoReplayDelaySec_ = 0.0f;
+    char autoReplayBanner_[64]{};
     char preReplayBanner_[64]{};
 
     Vec3 prevHmdPosStage_{};
