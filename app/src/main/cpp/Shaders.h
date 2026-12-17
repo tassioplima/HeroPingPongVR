@@ -83,7 +83,7 @@ layout(std140, binding = 1) uniform ScenePresetUBO {
     mat4 uViewProj[2];
     vec4 uEyePos[2];
     vec4 uLightDir;
-    vec4 uPresetParams;   // x: presetId (0=Yuasa,1=MangaBW,2=Clean), y: timeSec, z: hatchStrength, w: outlineScale
+    vec4 uPresetParams;   // x: presetId (0=Yuasa,1=MangaBW,2=Clean,3=SuperhotCrystal), y: timeSec, z: hatchStrength, w: outlineScale
     vec4 uShadowTint;     // rgb: shadow tint, a: stepMixSharpness
     vec4 uInkColor;       // rgb: ink color, a: fresnelInkThreshold
     vec4 uSelectiveFlags; // x: mangaBWMode (0/1), y: speedlineAlpha, z: tableHeight, w: matchPointDrama (0/1)
@@ -156,17 +156,31 @@ vec3 evalDojoFloor(vec3 baseCol, vec3 wp, float presetMode) {
         return mix(floorCol, litFloor, sunMask);
     }
 
+    if (presetMode > 2.5) {
+        // Galeria branca / cinza-gelo minimalista SUPERHOT
+        vec3 tileCol = mix(baseCol * 0.96, baseCol, rnd);
+        vec3 seamCol = baseCol * 0.86;
+        return mix(seamCol, tileCol, plankMask);
+    }
+
     vec3 tone = baseCol * (0.88 + 0.24 * rnd);
     return mix(baseCol * 0.42, tone, plankMask);
 }
 
 // Tampo oficial ITTF (borda 20mm + linha central 3mm)
-vec3 evalTableTop(vec3 baseCol, vec3 lineCol, vec2 uv) {
+vec3 evalTableTop(vec3 baseCol, vec3 lineCol, vec2 uv, float presetMode) {
     vec2 fw = max(fwidth(uv), vec2(0.0005));
     float bx = 1.0 - smoothstep(0.0131 - fw.x, 0.0131 + fw.x, min(uv.x, 1.0 - uv.x));
     float by = 1.0 - smoothstep(0.0073 - fw.y, 0.0073 + fw.y, min(uv.y, 1.0 - uv.y));
-    float center = 1.0 - smoothstep(0.0012 - fw.x, 0.0012 + fw.x, abs(uv.x - 0.5));
-    float lineMask = clamp(max(max(bx, by), center), 0.0, 1.0);
+    float borderMask = clamp(max(bx, by), 0.0, 1.0);
+    float centerMask = 1.0 - smoothstep(0.0012 - fw.x, 0.0012 + fw.x, abs(uv.x - 0.5));
+    if (presetMode > 2.5) {
+        // Mesa branco-cristal SUPERHOT: borda preta + linha central vermelha-rubi
+        vec3 col = mix(baseCol, lineCol, borderMask);
+        vec3 superhotRed = vec3(0.910, 0.078, 0.118);
+        return mix(col, superhotRed, centerMask);
+    }
+    float lineMask = clamp(max(borderMask, centerMask), 0.0, 1.0);
     return mix(baseCol, lineCol, lineMask);
 }
 
@@ -197,33 +211,148 @@ void main() {
         // Piso do dojo com feixes solares procedurais no YuasaInk
         albedo = evalDojoFloor(albedo, vWorldPos, uPresetParams.x);
     } else if (matType == 2) {
-        // Tampo da mesa com linhas brancas ITTF apenas na face superior
+        // Tampo da mesa com linhas ITTF apenas na face superior
         if (N.y > 0.5) {
-            albedo = evalTableTop(albedo, uAccentColor.rgb, vUV);
+            albedo = evalTableTop(albedo, uAccentColor.rgb, vUV, uPresetParams.x);
+        } else if (uPresetParams.x > 2.5) {
+            albedo = vec3(0.84, 0.87, 0.92);
         } else {
             albedo = (uPresetParams.x < 0.5) ? vec3(0.082, 0.388, 0.263) : vec3(0.08, 0.11, 0.16);
         }
     } else if (matType == 3) {
-        // Peito com estrela 5 pontas (Peco)
-        vec2 p = (vUV - vec2(0.5)) * 2.0;
-        float d = sdStar5(p, 0.58, 0.42);
-        float fwStar = max(fwidth(d), 0.005);
-        mediump float starMask = 1.0 - smoothstep(-fwStar, fwStar, d);
-        albedo = mix(albedo, uAccentColor.rgb, starMask);
+        // Personagens cristalinos low-poly & objetos de vidro/cristal (flatN estilo SUPERHOT)
+        vec3 rawFlat = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+        vec3 flatN = (dot(rawFlat, rawFlat) > 1e-10) ? normalize(rawFlat) : N;
+        if (dot(flatN, N) < 0.0) flatN = -flatN;
+        N = flatN;
+
+        bool isGlassObj = (uMaterialParams.w > 0.1);
+        bool isSuperhot = (uPresetParams.x > 2.5);
+
+        if (uMaterialParams.z < -0.5 && !isSuperhot) {
+            // Placa do peito com estrela 5 pontas (Peco)
+            vec2 p = (vUV - vec2(0.5)) * 2.0;
+            float d = sdStar5(p, 0.58, 0.42);
+            float fwStar = max(fwidth(d), 0.005);
+            mediump float starMask = 1.0 - smoothstep(-fwStar, fwStar, d);
+            albedo = mix(albedo, uAccentColor.rgb, starMask);
+        }
+
+        mediump float ndotl = dot(N, L);
+        mediump float ndotv = max(dot(N, V), 0.0);
+        vec3 H = normalize(L + V);
+        mediump float ndoth = max(dot(N, H), 0.0);
+
+        // Variacao sutil por orientacao de faceta para destacar planos poligonais
+        mediump float facetBias = dot(N, vec3(0.18, 0.27, -0.21)) * 0.14;
+        mediump float fNdotl = ndotl + facetBias;
+        mediump float facetLit = smoothstep(0.26, 0.30, fNdotl);
+        mediump float facetMid = smoothstep(-0.18, -0.14, fNdotl);
+
+        if (isSuperhot && !isGlassObj) {
+            // Personagem 100% CRISTAL VERMELHO-RUBI SUPERHOT (#E8141E / #FFAE19 / #5E040A)
+            mediump vec3 rubyBase = vec3(0.910, 0.078, 0.118);
+            mediump vec3 goldLit = vec3(1.000, 0.682, 0.098);
+            mediump vec3 rubyShadow = vec3(0.369, 0.016, 0.039);
+
+            mediump vec3 cShaded = mix(rubyShadow, rubyBase, facetMid);
+            cShaded = mix(cShaded, goldLit, facetLit * 0.85);
+
+            mediump float specCrystal = smoothstep(0.82, 0.88, ndoth) * max(facetMid, 0.25);
+            cShaded = mix(cShaded, goldLit * 1.25, specCrystal * 0.88);
+
+            mediump float fresnel = smoothstep(0.34, 0.72, pow(1.0 - ndotv, 2.4));
+            cShaded += mix(rubyBase, goldLit, 0.72) * fresnel * 0.72;
+
+            fragColor = vec4(srgbToLinear(cShaded), 1.0);
+            return;
+        }
+
+        if (isGlassObj) {
+            // Objetos quebraveis e estilhacos cristalinos (Bottle, Vase, GlassPane, Shard)
+            mediump vec3 glassShadow = albedo * (isSuperhot
+                ? vec3(0.32, 0.38, 0.48)
+                : mix(uShadowTint.rgb, vec3(0.25, 0.32, 0.42), 0.45));
+            mediump vec3 glassLit = mix(albedo, vec3(1.0, 0.96, 0.88), 0.35) * 1.22;
+
+            mediump vec3 gShaded = mix(glassShadow, albedo, facetMid);
+            gShaded = mix(gShaded, glassLit, facetLit);
+
+            mediump vec3 specCol = isSuperhot ? vec3(1.000, 0.682, 0.098) : vec3(1.0, 0.90, 0.68);
+            mediump float specCrystal = smoothstep(0.80, 0.87, ndoth) * max(facetMid, 0.30);
+            gShaded += specCol * specCrystal * 0.82;
+
+            mediump float fresnel = smoothstep(0.28, 0.68, pow(1.0 - ndotv, 2.2));
+            gShaded += mix(albedo, vec3(1.0), 0.65) * fresnel * (0.48 + 0.35 * uMaterialParams.y);
+
+            fragColor = vec4(srgbToLinear(gShaded), clamp(uBaseTint.a, 0.0, 1.0));
+            return;
+        }
+
+        // YuasaInk / MangaBW / TournamentClean: acabamento cristalino facetado sobre uniformes anime
+        mediump vec3 cShadow = albedo * uShadowTint.rgb;
+        mediump vec3 cMid = mix(cShadow, albedo, 0.68);
+        mediump vec3 cLit = (uPresetParams.x < 0.5) ? (albedo * vec3(1.12, 1.08, 1.01)) : (albedo * 1.10);
+        mediump vec3 cShaded = mix(cShadow, cMid, facetMid);
+        cShaded = mix(cShaded, cLit, facetLit);
+
+        mediump float specCrystal = smoothstep(0.84, 0.90, ndoth) * facetLit;
+        cShaded += vec3(1.0, 0.78, 0.34) * specCrystal * 0.62;
+
+        mediump float hatchVal = evalHatch(vWorldPos, uPresetParams.z);
+        cShaded *= mix(1.0, hatchVal, 1.0 - facetMid);
+
+        if (uPresetParams.x < 0.5) {
+            mediump float satLuma = dot(cShaded, vec3(0.299, 0.587, 0.114));
+            cShaded = clamp(mix(vec3(satLuma), cShaded, 1.16), 0.0, 1.35);
+        }
+
+        if (uSelectiveFlags.x > 0.5) {
+            mediump float luma = dot(cShaded, vec3(0.299, 0.587, 0.114));
+            mediump float bwStep = smoothstep(0.32, 0.38, luma);
+            mediump vec3 paper = vec3(0.925, 0.914, 0.882);
+            mediump vec3 ink = vec3(0.035, 0.039, 0.051);
+            mediump vec3 midTone = mix(ink, paper, hatchVal * 0.72);
+            cShaded = mix(mix(ink, midTone, facetMid), paper, bwStep);
+        }
+
+        mediump float fresnel = smoothstep(0.32, 0.70, pow(1.0 - ndotv, 2.5));
+        mediump vec3 rimCol = mix(vec3(1.0, 0.88, 0.55), uAccentColor.rgb, 0.45);
+        cShaded += rimCol * fresnel * max(0.32, uMaterialParams.y * 0.75);
+
+        fragColor = vec4(srgbToLinear(cShaded), 1.0);
+        return;
+    } else if (matType == 4 && uPresetParams.x > 2.5 && uBaseTint.g > 0.80) {
+        // Raquete SUPERHOT: preto fosco com borracha vermelha (#E8141E)
+        if (vColor.r > 0.5 && vColor.g < 0.35) {
+            albedo = vec3(0.910, 0.078, 0.118);
+        } else {
+            albedo = vec3(0.060, 0.060, 0.075);
+        }
     } else if (matType == 6) {
         // Janelas brilhantes das paredes (lampCol lum ~0.938 vs wallCol ~0.893): vidro iluminado pelo sol
         mediump float vertLum = dot(vColor.rgb, vec3(0.299, 0.587, 0.114));
-        if (uPresetParams.x < 0.5 && vertLum > 0.915) {
-            mediump vec3 sunGlass = vec3(1.0, 0.969, 0.839); // #FFF7D6
-            fragColor = vec4(srgbToLinear(sunGlass) * 1.18, 1.0);
-            return;
+        if (uPresetParams.x > 2.5) {
+            if (vertLum > 0.915) {
+                fragColor = vec4(srgbToLinear(vec3(0.99, 0.995, 1.0)), 1.0);
+                return;
+            }
+            // Galeria branca minimalista SUPERHOT (volumes arquitetonicos em branco/gelo limpo)
+            mediump float archTone = mix(0.85, 0.99, smoothstep(0.15, 0.95, vertLum));
+            albedo = uBaseTint.rgb * archTone;
+        } else {
+            if (uPresetParams.x < 0.5 && vertLum > 0.915) {
+                mediump vec3 sunGlass = vec3(1.0, 0.969, 0.839); // #FFF7D6
+                fragColor = vec4(srgbToLinear(sunGlass) * 1.18, 1.0);
+                return;
+            }
+            // Parede do dojo com wainscoting de madeira na base e contraste seguro atras da IA
+            mediump float wainscot = 1.0 - smoothstep(1.12, 1.18, vWorldPos.y);
+            mediump vec3 woodLower = albedo * vec3(0.56, 0.36, 0.22);
+            mediump float stripe = smoothstep(0.45, 0.55, sin((vWorldPos.x * 0.65 + vWorldPos.y * 0.45) * 2.2));
+            mediump vec3 upperWall = mix(albedo, albedo * 0.88, stripe * 0.25);
+            albedo = mix(upperWall, woodLower, wainscot);
         }
-        // Parede do dojo com wainscoting de madeira na base e contraste seguro atras da IA
-        mediump float wainscot = 1.0 - smoothstep(1.12, 1.18, vWorldPos.y);
-        mediump vec3 woodLower = albedo * vec3(0.56, 0.36, 0.22);
-        mediump float stripe = smoothstep(0.45, 0.55, sin((vWorldPos.x * 0.65 + vWorldPos.y * 0.45) * 2.2));
-        mediump vec3 upperWall = mix(albedo, albedo * 0.88, stripe * 0.25);
-        albedo = mix(upperWall, woodLower, wainscot);
     }
 
     // Oculos / Olhos emissivos estilizados (Smile, Dragon, Peco, Kong)
@@ -258,7 +387,7 @@ void main() {
     if (uPresetParams.x < 0.5 && matType == 2) {
         // Mesa esmeralda anime: #156343 na sombra para preservar saturacao
         shadowCol = (N.y > 0.5)
-            ? evalTableTop(vec3(0.082, 0.388, 0.263), uAccentColor.rgb * 0.82, vUV)
+            ? evalTableTop(vec3(0.082, 0.388, 0.263), uAccentColor.rgb * 0.82, vUV, uPresetParams.x)
             : vec3(0.082, 0.388, 0.263);
     }
     mediump vec3 midCol = mix(shadowCol, albedo, 0.64);
@@ -268,7 +397,7 @@ void main() {
     vec3 H = normalize(L + V);
     mediump float ndoth = max(dot(N, H), 0.0);
     mediump float specStep = smoothstep(0.92, 0.94, ndoth) * stepLit;
-    if (matType == 0 || matType == 2 || matType == 4) {
+    if ((matType == 0 || matType == 2 || matType == 4) && !(uPresetParams.x > 2.5 && matType == 4 && uBaseTint.g > 0.80)) {
         litCol += vec3(0.22) * specStep;
     }
     if (uPresetParams.x < 0.5 && matType == 2 && N.y > 0.5) {
@@ -276,6 +405,10 @@ void main() {
         mediump float tableSheen = smoothstep(0.66, 0.84, ndoth) * stepLit;
         mediump float tableGlint = smoothstep(0.86, 0.91, ndoth) * stepLit;
         litCol += vec3(0.16, 0.20, 0.13) * tableSheen + vec3(0.26, 0.24, 0.18) * tableGlint;
+    } else if (uPresetParams.x > 2.5 && matType == 2 && N.y > 0.5) {
+        // Reflexo branco-cristal sutil na mesa SUPERHOT
+        mediump float crystalSheen = smoothstep(0.74, 0.92, ndoth) * stepLit;
+        litCol += vec3(0.14, 0.16, 0.20) * crystalSheen;
     }
 
     mediump vec3 shaded = mix(shadowCol, midCol, stepMid);

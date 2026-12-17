@@ -204,7 +204,7 @@ GameSettings SettingsStore::Sanitize(const GameSettings& raw) {
     out.gpuLevel = SanitizeEnum(raw.gpuLevel, static_cast<uint8_t>(PerfLevel::Boost), def.gpuLevel);
     out.colorSpace = SanitizeEnum(raw.colorSpace, static_cast<uint8_t>(ColorSpaceMode::Rec709), def.colorSpace);
 
-    out.visualPreset = SanitizeEnum(raw.visualPreset, static_cast<uint8_t>(VisualPreset::TournamentClean), def.visualPreset);
+    out.visualPreset = SanitizeEnum(raw.visualPreset, static_cast<uint8_t>(VisualPreset::SuperhotCrystal), def.visualPreset);
 
     out.tableHeight = SanitizeFloat(raw.tableHeight, def.tableHeight, 0.65f, 0.90f);
     out.spinMultiplier = SanitizeFloat(raw.spinMultiplier, def.spinMultiplier, 0.7f, 1.3f);
@@ -221,7 +221,7 @@ GameSettings SettingsStore::Sanitize(const GameSettings& raw) {
     out.sfxVolume = SanitizeFloat(raw.sfxVolume, def.sfxVolume, 0.0f, 1.0f);
     out.musicVolume = SanitizeFloat(raw.musicVolume, def.musicVolume, 0.0f, 1.0f);
 
-    out.gameMode = SanitizeEnum(raw.gameMode, static_cast<uint8_t>(GameMode::ServeBot), def.gameMode);
+    out.gameMode = SanitizeEnum(raw.gameMode, static_cast<uint8_t>(GameMode::TargetSmash), def.gameMode);
     out.opponent = SanitizeEnum(raw.opponent, static_cast<uint8_t>(OpponentId::Kong), def.opponent);
     out.machineFeed = SanitizeEnum(raw.machineFeed, static_cast<uint8_t>(BallFeedType::RandomMix), def.machineFeed);
     out.botReturnStyle = SanitizeEnum(raw.botReturnStyle, static_cast<uint8_t>(BotReturnStyle::Mixed), def.botReturnStyle);

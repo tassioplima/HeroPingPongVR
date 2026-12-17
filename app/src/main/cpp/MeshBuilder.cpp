@@ -1198,5 +1198,319 @@ MeshData CreateOpponentAuraShell(OpponentId id) {
     return m;
 }
 
+// ============================================================================
+// Objetos Quebraveis & Estilhacos (Target Smash & SUPERHOT Crystal)
+// ============================================================================
+namespace {
+
+struct LatheRing {
+    float y;
+    float radius;
+    Vec4 color;
+};
+
+MeshData CreateLatheMesh(const LatheRing* rings, int ringCount, int segments,
+                         bool capBottom, bool capTop, float topCapRadiusScale = 1.0f) {
+    MeshData m;
+    const int seg = std::max(6, segments);
+    const int stride = seg + 1;
+    m.vertices.reserve(static_cast<size_t>(ringCount * stride + (capBottom ? stride + 1 : 0) + (capTop ? stride + 1 : 0)));
+
+    for (int r = 0; r < ringCount; ++r) {
+        const float v = static_cast<float>(r) / static_cast<float>(std::max(1, ringCount - 1));
+        const int rPrev = std::max(0, r - 1);
+        const int rNext = std::min(ringCount - 1, r + 1);
+        const float dy = rings[rNext].y - rings[rPrev].y;
+        const float dr = rings[rNext].radius - rings[rPrev].radius;
+        Vec2 segTangent{dr, dy};
+        const float tLen = std::sqrt(segTangent.x * segTangent.x + segTangent.y * segTangent.y);
+        if (tLen > 1e-6f) {
+            segTangent.x /= tLen;
+            segTangent.y /= tLen;
+        } else {
+            segTangent = {0.0f, 1.0f};
+        }
+        // Normal radial perpendicular ao perfil (r, y): (dy, -dr) rotacionado em torno de Y
+        const float nRad = segTangent.y;
+        const float nY = -segTangent.x;
+
+        for (int i = 0; i <= seg; ++i) {
+            const float u = static_cast<float>(i) / static_cast<float>(seg);
+            const float a = u * 2.0f * kPi;
+            const float ca = std::cos(a);
+            const float sa = std::sin(a);
+            const Vec3 pos{ca * rings[r].radius, rings[r].y, sa * rings[r].radius};
+            const Vec3 n = Normalized({ca * nRad, nY, sa * nRad});
+            m.vertices.push_back({pos, n, {u, v}, rings[r].color, n, -1.0f});
+        }
+    }
+
+    for (int r = 0; r < ringCount - 1; ++r) {
+        for (int i = 0; i < seg; ++i) {
+            const uint16_t bot0 = static_cast<uint16_t>(r * stride + i);
+            const uint16_t bot1 = static_cast<uint16_t>(bot0 + 1);
+            const uint16_t top0 = static_cast<uint16_t>((r + 1) * stride + i);
+            const uint16_t top1 = static_cast<uint16_t>(top0 + 1);
+
+            m.indices.push_back(bot0);
+            m.indices.push_back(top0);
+            m.indices.push_back(bot1);
+
+            m.indices.push_back(bot1);
+            m.indices.push_back(top0);
+            m.indices.push_back(top1);
+        }
+    }
+
+    if (capBottom && ringCount > 0) {
+        const LatheRing& bot = rings[0];
+        const uint16_t center = static_cast<uint16_t>(m.vertices.size());
+        m.vertices.push_back({{0.0f, bot.y, 0.0f}, {0.0f, -1.0f, 0.0f}, {0.5f, 0.5f},
+                              bot.color, {0.0f, -1.0f, 0.0f}, -1.0f});
+        for (int i = 0; i <= seg; ++i) {
+            const float a = (static_cast<float>(i) / static_cast<float>(seg)) * 2.0f * kPi;
+            const float ca = std::cos(a);
+            const float sa = std::sin(a);
+            m.vertices.push_back({{ca * bot.radius, bot.y, sa * bot.radius}, {0.0f, -1.0f, 0.0f},
+                                  {0.5f + 0.5f * ca, 0.5f + 0.5f * sa}, bot.color, {0.0f, -1.0f, 0.0f}, -1.0f});
+        }
+        for (int i = 0; i < seg; ++i) {
+            m.indices.push_back(center);
+            m.indices.push_back(static_cast<uint16_t>(center + 1 + i));
+            m.indices.push_back(static_cast<uint16_t>(center + 1 + i + 1));
+        }
+    }
+
+    if (capTop && ringCount > 0) {
+        const LatheRing& top = rings[ringCount - 1];
+        const float rCap = top.radius * topCapRadiusScale;
+        const uint16_t center = static_cast<uint16_t>(m.vertices.size());
+        m.vertices.push_back({{0.0f, top.y, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.5f, 0.5f},
+                              top.color, {0.0f, 1.0f, 0.0f}, -1.0f});
+        for (int i = 0; i <= seg; ++i) {
+            const float a = (static_cast<float>(i) / static_cast<float>(seg)) * 2.0f * kPi;
+            const float ca = std::cos(a);
+            const float sa = std::sin(a);
+            m.vertices.push_back({{ca * rCap, top.y, sa * rCap}, {0.0f, 1.0f, 0.0f},
+                                  {0.5f + 0.5f * ca, 0.5f + 0.5f * sa}, top.color, {0.0f, 1.0f, 0.0f}, -1.0f});
+        }
+        for (int i = 0; i < seg; ++i) {
+            m.indices.push_back(center);
+            m.indices.push_back(static_cast<uint16_t>(center + 1 + i + 1));
+            m.indices.push_back(static_cast<uint16_t>(center + 1 + i));
+        }
+    }
+
+    ComputeSmoothNormals(m);
+    return m;
+}
+
+} // namespace
+
+MeshData CreateBottleMesh() {
+    // Garrafa de vidro de 8 segmentos: base, corpo, ombro, gargalo, boca (~64-80 tris)
+    const Vec4 bodyTint{1.00f, 1.00f, 1.00f, 1.0f};
+    const Vec4 neckTint{0.92f, 0.97f, 1.00f, 1.0f};
+    const Vec4 lipTint{1.00f, 1.00f, 1.00f, 1.0f};
+    const LatheRing kProfile[5] = {
+        {-1.00f, 0.94f, bodyTint}, // Base
+        { 0.14f, 1.00f, bodyTint}, // Corpo
+        { 0.44f, 0.40f, neckTint}, // Ombro
+        { 0.88f, 0.34f, neckTint}, // Gargalo
+        { 1.00f, 0.44f, lipTint}   // Boca
+    };
+    return CreateLatheMesh(kProfile, 5, 8, true, true);
+}
+
+MeshData CreateVaseMesh() {
+    // Vaso de ceramica/cristal torneado de 8 segmentos: base, bojo largo, pescoco estreito, borda aberta (~80 tris)
+    const Vec4 baseTint{0.90f, 0.93f, 0.98f, 1.0f};
+    const Vec4 bellyTint{1.00f, 1.00f, 1.00f, 1.0f};
+    const Vec4 neckTint{0.94f, 0.97f, 1.00f, 1.0f};
+    const Vec4 innerTint{0.42f, 0.48f, 0.56f, 1.0f};
+    const LatheRing kProfile[5] = {
+        {-1.00f, 0.56f, baseTint},  // Base
+        {-0.22f, 1.00f, bellyTint}, // Bojo largo
+        { 0.68f, 0.38f, neckTint},  // Pescoco estreito
+        { 1.00f, 0.60f, bellyTint}, // Borda aberta
+        { 0.68f, 0.30f, innerTint}  // Recesso interno da boca aberta
+    };
+    return CreateLatheMesh(kProfile, 5, 8, true, true);
+}
+
+MeshData CreateGlassPaneMesh() {
+    // Painel de vidro/janela retangular com moldura fina (36 tris, estanque e sem Z-fighting)
+    MeshData m;
+    const Vec4 frameCol{0.34f, 0.40f, 0.48f, 1.0f};
+    const Vec4 glassCol{1.00f, 1.00f, 1.00f, 1.0f};
+
+    constexpr float kIn = 0.84f;
+    constexpr float kGlassZ = 0.36f;
+
+    // 4 bordas externas da moldura (z in [-1, 1])
+    AppendQuad(m, {-1.0f, -1.0f, -1.0f}, { 1.0f, -1.0f, -1.0f}, { 1.0f, -1.0f,  1.0f}, {-1.0f, -1.0f,  1.0f}, {0.0f, -1.0f, 0.0f}, frameCol);
+    AppendQuad(m, {-1.0f,  1.0f,  1.0f}, { 1.0f,  1.0f,  1.0f}, { 1.0f,  1.0f, -1.0f}, {-1.0f,  1.0f, -1.0f}, {0.0f,  1.0f, 0.0f}, frameCol);
+    AppendQuad(m, {-1.0f, -1.0f, -1.0f}, {-1.0f, -1.0f,  1.0f}, {-1.0f,  1.0f,  1.0f}, {-1.0f,  1.0f, -1.0f}, {-1.0f, 0.0f, 0.0f}, frameCol);
+    AppendQuad(m, { 1.0f, -1.0f,  1.0f}, { 1.0f, -1.0f, -1.0f}, { 1.0f,  1.0f, -1.0f}, { 1.0f,  1.0f,  1.0f}, { 1.0f, 0.0f, 0.0f}, frameCol);
+
+    // Anel frontal da moldura (+Z = 1.0)
+    AppendQuad(m, {-1.0f, -1.0f,  1.0f}, { 1.0f, -1.0f,  1.0f}, { kIn, -kIn,  1.0f}, {-kIn, -kIn,  1.0f}, {0.0f, 0.0f, 1.0f}, frameCol);
+    AppendQuad(m, { 1.0f, -1.0f,  1.0f}, { 1.0f,  1.0f,  1.0f}, { kIn,  kIn,  1.0f}, { kIn, -kIn,  1.0f}, {0.0f, 0.0f, 1.0f}, frameCol);
+    AppendQuad(m, { 1.0f,  1.0f,  1.0f}, {-1.0f,  1.0f,  1.0f}, {-kIn,  kIn,  1.0f}, { kIn,  kIn,  1.0f}, {0.0f, 0.0f, 1.0f}, frameCol);
+    AppendQuad(m, {-1.0f,  1.0f,  1.0f}, {-1.0f, -1.0f,  1.0f}, {-kIn, -kIn,  1.0f}, {-kIn,  kIn,  1.0f}, {0.0f, 0.0f, 1.0f}, frameCol);
+
+    // Anel traseiro da moldura (-Z = -1.0)
+    AppendQuad(m, { 1.0f, -1.0f, -1.0f}, {-1.0f, -1.0f, -1.0f}, {-kIn, -kIn, -1.0f}, { kIn, -kIn, -1.0f}, {0.0f, 0.0f, -1.0f}, frameCol);
+    AppendQuad(m, { 1.0f,  1.0f, -1.0f}, { 1.0f, -1.0f, -1.0f}, { kIn, -kIn, -1.0f}, { kIn,  kIn, -1.0f}, {0.0f, 0.0f, -1.0f}, frameCol);
+    AppendQuad(m, {-1.0f,  1.0f, -1.0f}, { 1.0f,  1.0f, -1.0f}, { kIn,  kIn, -1.0f}, {-kIn,  kIn, -1.0f}, {0.0f, 0.0f, -1.0f}, frameCol);
+    AppendQuad(m, {-1.0f, -1.0f, -1.0f}, {-1.0f,  1.0f, -1.0f}, {-kIn,  kIn, -1.0f}, {-kIn, -kIn, -1.0f}, {0.0f, 0.0f, -1.0f}, frameCol);
+
+    // Degraus internos da moldura ate a lamina de vidro
+    AppendQuad(m, {-kIn, -kIn,  kGlassZ}, { kIn, -kIn,  kGlassZ}, { kIn, -kIn,  1.0f}, {-kIn, -kIn,  1.0f}, {0.0f,  1.0f, 0.0f}, frameCol);
+    AppendQuad(m, { kIn,  kIn,  kGlassZ}, {-kIn,  kIn,  kGlassZ}, {-kIn,  kIn,  1.0f}, { kIn,  kIn,  1.0f}, {0.0f, -1.0f, 0.0f}, frameCol);
+    AppendQuad(m, { kIn, -kIn,  kGlassZ}, { kIn,  kIn,  kGlassZ}, { kIn,  kIn,  1.0f}, { kIn, -kIn,  1.0f}, {-1.0f, 0.0f, 0.0f}, frameCol);
+    AppendQuad(m, {-kIn,  kIn,  kGlassZ}, {-kIn, -kIn,  kGlassZ}, {-kIn, -kIn,  1.0f}, {-kIn,  kIn,  1.0f}, { 1.0f, 0.0f, 0.0f}, frameCol);
+
+    // Lamina de vidro central (+Z e -Z)
+    AppendQuad(m, {-kIn, -kIn,  kGlassZ}, { kIn, -kIn,  kGlassZ}, { kIn,  kIn,  kGlassZ}, {-kIn,  kIn,  kGlassZ}, {0.0f, 0.0f,  1.0f}, glassCol);
+    AppendQuad(m, { kIn, -kIn, -kGlassZ}, {-kIn, -kIn, -kGlassZ}, {-kIn,  kIn, -kGlassZ}, { kIn,  kIn, -kGlassZ}, {0.0f, 0.0f, -1.0f}, glassCol);
+
+    ComputeSmoothNormals(m);
+    return m;
+}
+
+MeshData CreateBullseyeMesh() {
+    // Disco alvo circular com aneis concentricos vermelho/branco estilo mira (~48-64 tris)
+    MeshData m;
+    constexpr int kSeg = 8;
+    const Vec4 red{0.910f, 0.090f, 0.140f, 1.0f};
+    const Vec4 white{0.985f, 0.985f, 0.990f, 1.0f};
+    const Vec4 rimCol{0.20f, 0.22f, 0.26f, 1.0f};
+
+    auto appendRingFront = [&](float rInner, float rOuter, const Vec4& col) {
+        const uint16_t base = static_cast<uint16_t>(m.vertices.size());
+        for (int i = 0; i <= kSeg; ++i) {
+            const float a = (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(kSeg);
+            const float ca = std::cos(a);
+            const float sa = std::sin(a);
+            m.vertices.push_back({{ca * rInner, sa * rInner, 1.0f}, {0.0f, 0.0f, 1.0f},
+                                  {0.5f + 0.5f * ca * rInner, 0.5f + 0.5f * sa * rInner},
+                                  col, {0.0f, 0.0f, 1.0f}, -1.0f});
+            m.vertices.push_back({{ca * rOuter, sa * rOuter, 1.0f}, {0.0f, 0.0f, 1.0f},
+                                  {0.5f + 0.5f * ca * rOuter, 0.5f + 0.5f * sa * rOuter},
+                                  col, {0.0f, 0.0f, 1.0f}, -1.0f});
+        }
+        for (int i = 0; i < kSeg; ++i) {
+            const uint16_t i0 = static_cast<uint16_t>(base + i * 2);
+            const uint16_t i1 = static_cast<uint16_t>(i0 + 1);
+            const uint16_t i2 = static_cast<uint16_t>(i0 + 2);
+            const uint16_t i3 = static_cast<uint16_t>(i0 + 3);
+            m.indices.push_back(i0);
+            m.indices.push_back(i1);
+            m.indices.push_back(i3);
+            m.indices.push_back(i0);
+            m.indices.push_back(i3);
+            m.indices.push_back(i2);
+        }
+    };
+
+    // Centro vermelho (8 tris)
+    const uint16_t fCenter = static_cast<uint16_t>(m.vertices.size());
+    m.vertices.push_back({{0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f}, {0.5f, 0.5f}, red, {0.0f, 0.0f, 1.0f}, -1.0f});
+    for (int i = 0; i <= kSeg; ++i) {
+        const float a = (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(kSeg);
+        const float ca = std::cos(a);
+        const float sa = std::sin(a);
+        m.vertices.push_back({{ca * 0.34f, sa * 0.34f, 1.0f}, {0.0f, 0.0f, 1.0f},
+                              {0.5f + 0.17f * ca, 0.5f + 0.17f * sa}, red, {0.0f, 0.0f, 1.0f}, -1.0f});
+    }
+    for (int i = 0; i < kSeg; ++i) {
+        m.indices.push_back(fCenter);
+        m.indices.push_back(static_cast<uint16_t>(fCenter + 1 + i));
+        m.indices.push_back(static_cast<uint16_t>(fCenter + 1 + i + 1));
+    }
+
+    // Anel branco (16 tris) + Anel externo vermelho (16 tris)
+    appendRingFront(0.34f, 0.67f, white);
+    appendRingFront(0.67f, 1.00f, red);
+
+    // Face traseira (-Z) (8 tris)
+    const uint16_t bCenter = static_cast<uint16_t>(m.vertices.size());
+    m.vertices.push_back({{0.0f, 0.0f, -1.0f}, {0.0f, 0.0f, -1.0f}, {0.5f, 0.5f}, red, {0.0f, 0.0f, -1.0f}, -1.0f});
+    for (int i = 0; i <= kSeg; ++i) {
+        const float a = (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(kSeg);
+        const float ca = std::cos(a);
+        const float sa = std::sin(a);
+        m.vertices.push_back({{ca, sa, -1.0f}, {0.0f, 0.0f, -1.0f},
+                              {0.5f + 0.5f * ca, 0.5f + 0.5f * sa}, red, {0.0f, 0.0f, -1.0f}, -1.0f});
+    }
+    for (int i = 0; i < kSeg; ++i) {
+        m.indices.push_back(bCenter);
+        m.indices.push_back(static_cast<uint16_t>(bCenter + 1 + i + 1));
+        m.indices.push_back(static_cast<uint16_t>(bCenter + 1 + i));
+    }
+
+    // Borda lateral do disco (16 tris)
+    const uint16_t rimBase = static_cast<uint16_t>(m.vertices.size());
+    for (int i = 0; i <= kSeg; ++i) {
+        const float u = static_cast<float>(i) / static_cast<float>(kSeg);
+        const float a = u * 2.0f * kPi;
+        const float ca = std::cos(a);
+        const float sa = std::sin(a);
+        const Vec3 n{ca, sa, 0.0f};
+        m.vertices.push_back({{ca, sa, -1.0f}, n, {u, 0.0f}, rimCol, n, -1.0f});
+        m.vertices.push_back({{ca, sa,  1.0f}, n, {u, 1.0f}, rimCol, n, -1.0f});
+    }
+    for (int i = 0; i < kSeg; ++i) {
+        const uint16_t i0 = static_cast<uint16_t>(rimBase + i * 2);
+        const uint16_t i1 = static_cast<uint16_t>(i0 + 1);
+        const uint16_t i2 = static_cast<uint16_t>(i0 + 2);
+        const uint16_t i3 = static_cast<uint16_t>(i0 + 3);
+        m.indices.push_back(i0);
+        m.indices.push_back(i2);
+        m.indices.push_back(i1);
+        m.indices.push_back(i2);
+        m.indices.push_back(i3);
+        m.indices.push_back(i1);
+    }
+
+    ComputeSmoothNormals(m);
+    return m;
+}
+
+MeshData CreateShardMesh() {
+    // Estilhaco cristalino tetraedrico de 4 faces (exatamente 4 triangulos!)
+    MeshData m;
+    const Vec4 white{1.0f, 1.0f, 1.0f, 1.0f};
+    const Vec3 v0{ 0.00f,  1.25f,  0.00f};
+    const Vec3 v1{-0.75f, -0.55f,  0.55f};
+    const Vec3 v2{ 0.85f, -0.45f,  0.35f};
+    const Vec3 v3{-0.10f, -0.60f, -0.90f};
+    const Vec3 centroid = (v0 + v1 + v2 + v3) * 0.25f;
+
+    auto appendFace = [&](Vec3 a, Vec3 b, Vec3 c) {
+        Vec3 n = Normalized(Cross(b - a, c - a));
+        if (Dot(n, a - centroid) < 0.0f) {
+            std::swap(b, c);
+            n = -n;
+        }
+        const uint16_t base = static_cast<uint16_t>(m.vertices.size());
+        m.vertices.push_back({a, n, {0.5f, 1.0f}, white, n, -1.0f});
+        m.vertices.push_back({b, n, {0.0f, 0.0f}, white, n, -1.0f});
+        m.vertices.push_back({c, n, {1.0f, 0.0f}, white, n, -1.0f});
+        m.indices.push_back(base + 0);
+        m.indices.push_back(base + 1);
+        m.indices.push_back(base + 2);
+    };
+
+    appendFace(v0, v1, v2);
+    appendFace(v0, v2, v3);
+    appendFace(v0, v3, v1);
+    appendFace(v1, v3, v2);
+
+    ComputeSmoothNormals(m);
+    return m;
+}
+
 } // namespace MeshBuilder
 } // namespace hpp

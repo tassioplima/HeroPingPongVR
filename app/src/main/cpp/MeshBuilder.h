@@ -42,6 +42,13 @@ MeshData CreateOpponentChestPlate(OpponentId id);
 MeshData CreateOpponentEyesOrGlasses(OpponentId id);
 MeshData CreateOpponentAuraShell(OpponentId id);
 
+// Objetos quebraveis & estilhacos cristalinos (Target Smash)
+MeshData CreateBottleMesh();
+MeshData CreateVaseMesh();
+MeshData CreateGlassPaneMesh();
+MeshData CreateBullseyeMesh();
+MeshData CreateShardMesh();
+
 // Calcula normais suavizadas por posicao para Inverted-Hull sem rachaduras
 void ComputeSmoothNormals(MeshData& mesh);
 

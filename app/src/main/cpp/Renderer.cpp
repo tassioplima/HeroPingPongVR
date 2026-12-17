@@ -178,6 +178,20 @@ PresetVisualTokens GetPresetTokens(VisualPreset preset) {
             Normalized({0.35f, 0.88f, 0.35f}),
             0.0f, 0.55f, 0.0f
         };
+    case VisualPreset::SuperhotCrystal:
+        return {
+            {0.957f, 0.965f, 0.980f, 1.0f}, // #F4F6FA Galeria branca minimalista SUPERHOT
+            {0.760f, 0.790f, 0.840f, 1.0f}, // Sombra limpa cinza-gelo arquitetonica
+            {0.080f, 0.080f, 0.100f, 0.16f}, // Contorno grafite/preto discreto
+            {0.940f, 0.960f, 0.980f, 1.0f}, // Piso branco/cinza-gelo
+            {0.980f, 0.985f, 0.995f, 1.0f}, // Paredes branco galeria
+            {0.960f, 0.970f, 0.990f, 1.0f}, // Mesa branco-cristal
+            {0.080f, 0.080f, 0.100f, 1.0f}, // Bordas pretas (centro vermelho no shader)
+            {0.110f, 0.110f, 0.130f, 0.94f}, // Rede preta nitida
+            {0.910f, 0.078f, 0.118f, 1.0f}, // #E8141E Bola vermelho-rubi contrastante
+            Normalized({0.38f, 0.88f, 0.32f}),
+            0.0f, 0.55f, 0.0f
+        };
     case VisualPreset::YuasaInk:
     default:
         return {
@@ -449,7 +463,7 @@ struct Renderer::Impl {
     GLuint sceneUbo = 0;
     GLuint objUbo = 0;
     size_t objUboStride = 1024;
-    static constexpr uint32_t kMaxObjSlots = 128;
+    static constexpr uint32_t kMaxObjSlots = 256;
     uint32_t nextObjSlot = 0;
 
     // Malhas estaticas
@@ -462,6 +476,11 @@ struct Renderer::Impl {
     GpuMesh ballMesh;
     GpuMesh paddleBladeMesh;
     GpuMesh paddleHandleMesh;
+    GpuMesh bottleMesh;
+    GpuMesh vaseMesh;
+    GpuMesh glassPaneMesh;
+    GpuMesh bullseyeMesh;
+    GpuMesh shardMesh;
     std::array<OpponentMeshes, 4> opponents{};
 
     // Buffers dinamicos pre-alocados (zero alocacao por frame)
@@ -821,17 +840,20 @@ struct Renderer::Impl {
         ObjectUboData obj{};
 
         const bool isYuasa = (scene.visualPreset == VisualPreset::YuasaInk);
-        const float heroRim = isYuasa ? 0.45f : 0.0f;
+        const bool isSuperhot = (scene.visualPreset == VisualPreset::SuperhotCrystal);
+        const float heroRim = isYuasa ? 0.45f : (isSuperhot ? 0.30f : 0.0f);
 
         auto drawPaddleToon = [&](const Mat4& model) {
             obj.uModel = model;
-            obj.uMaterialParams = {4.0f, heroRim, 0.0f, 0.0f}; // Lamina: mantem borracha vermelha em MangaBW
+            obj.uMaterialParams = {4.0f, heroRim, 0.0f, 0.0f}; // Lamina: mantem borracha vermelha em MangaBW/Superhot
             obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
             obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
             DrawMeshToon(sh, paddleBladeMesh, obj, false, viewIndex);
 
-            obj.uMaterialParams = {0.0f, isYuasa ? 0.38f : 0.0f, 0.0f, 0.0f}; // Cabo madeira flared
+            obj.uMaterialParams = {0.0f, isYuasa ? 0.38f : 0.0f, 0.0f, 0.0f}; // Cabo madeira flared / preto fosco
+            obj.uBaseTint = isSuperhot ? Vec4{0.07f, 0.07f, 0.09f, 1.0f} : Vec4{1.0f, 1.0f, 1.0f, 1.0f};
             DrawMeshToon(sh, paddleHandleMesh, obj, false, viewIndex);
+            obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
         };
 
         // 1a. Raquete(s) do Jogador
@@ -862,9 +884,12 @@ struct Renderer::Impl {
                     ballGlowCol = {1.00f, 0.910f, 0.659f, 1.0f}; // #FFE8A8
                     ballGlowPower = 0.18f;
                 }
+            } else if (isSuperhot) {
+                ballGlowCol = {1.00f, 0.682f, 0.098f, 1.0f}; // #FFAE19 brilho dourado-laranja
+                ballGlowPower = 0.24f;
             }
             obj.uModel = ballModel;
-            obj.uMaterialParams = {4.0f, isYuasa ? 0.48f : 0.15f, 0.0f, ballGlowPower};
+            obj.uMaterialParams = {4.0f, isYuasa ? 0.48f : 0.18f, 0.0f, ballGlowPower};
             obj.uAccentColor = ballGlowCol;
             obj.uBaseTint = tokens.ballColor;
             DrawMeshToon(sh, ballMesh, obj, false, viewIndex);
@@ -880,12 +905,15 @@ struct Renderer::Impl {
         obj.uBaseTint = tokens.tableColor;
         DrawMeshToon(sh, tableTopMesh, obj, false, viewIndex);
 
-        obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
+        const Vec4 tableFrameTint = isSuperhot
+            ? Vec4{0.88f, 0.90f, 0.94f, 1.0f}
+            : Vec4{0.16f, 0.19f, 0.25f, 1.0f};
+        obj.uBaseTint = tableFrameTint;
         obj.uModel = Mat4::TRS(
             xf.TableToStage({0.0f, th - kTableThickness - 0.045f, 0.0f}),
             Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, xf.yawRad),
             {kTableHalfWidth * 0.88f, 0.045f, kTableHalfLength * 0.90f});
-        obj.uMaterialParams = {0.0f, 0.0f, 0.35f, 0.0f};
+        obj.uMaterialParams = {0.0f, 0.0f, isSuperhot ? 0.15f : 0.35f, 0.0f};
         obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
         DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
 
@@ -899,49 +927,121 @@ struct Renderer::Impl {
             }
         }
 
+        obj.uBaseTint = isSuperhot
+            ? Vec4{0.10f, 0.10f, 0.12f, 1.0f}
+            : Vec4{0.16f, 0.19f, 0.25f, 1.0f};
         for (float px : {-kNetHalfWidth, kNetHalfWidth}) {
             obj.uModel = Mat4::TRS(
                 xf.TableToStage({px, th + kNetHeight * 0.5f, 0.0f}),
                 Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, xf.yawRad),
                 {0.012f, kNetHeight * 0.52f, 0.012f});
-            obj.uMaterialParams = {0.0f, 0.0f, 0.4f, 0.0f};
+            obj.uMaterialParams = {0.0f, 0.0f, isSuperhot ? 0.15f : 0.4f, 0.0f};
             DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
         }
+        obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
 
-        // 1d. Raquete da IA
+        // 1d & 1e. Raquete da IA + Oponente Cristalino Estilizado (ocultos no TargetSmash)
         const Mat4 aiPaddleModel = Mat4::TRS(scene.aiPaddleStage.pos, scene.aiPaddleStage.rot);
-        drawPaddleToon(aiPaddleModel);
-
-        // 1e. Oponente Estilizado (14 ossos rigidos)
         const uint32_t oppIdx = std::min<uint32_t>(static_cast<uint32_t>(scene.opponent), 3u);
         const OpponentMeshes& oppMesh = opponents[oppIdx];
-        const Vec4 auraCol = GetOpponentAuraColor(scene.opponent);
+        const Vec4 auraCol = isSuperhot
+            ? Vec4{0.98f, 0.30f, 0.08f, 1.0f}
+            : GetOpponentAuraColor(scene.opponent);
         const float auraFactor = (scene.visualPreset == VisualPreset::TournamentClean)
             ? scene.aiAuraIntensity * 0.5f
             : scene.aiAuraIntensity;
-
         ObjectUboData oppObj{};
-        Mat4 oppRootModel = Mat4::Identity();
-        BuildOpponentJointMats(scene, timeSec, oppObj, oppRootModel);
 
-        oppObj.uModel = oppRootModel;
-        oppObj.uMaterialParams = {0.0f, 0.25f + auraFactor * 0.75f, 0.0f, 0.0f};
-        oppObj.uAccentColor = auraCol;
-        DrawMeshToon(sh, oppMesh.body, oppObj, true, viewIndex);
+        if (!scene.hideOpponent) {
+            drawPaddleToon(aiPaddleModel);
 
-        if (scene.opponent == OpponentId::Peco) {
-            oppObj.uMaterialParams = {3.0f, 0.2f + auraFactor * 0.5f, 0.0f, 0.0f};
-            oppObj.uAccentColor = {1.0f, 0.82f, 0.40f, 1.0f};
-            DrawMeshToon(sh, oppMesh.chest, oppObj, true, viewIndex);
+            Mat4 oppRootModel = Mat4::Identity();
+            BuildOpponentJointMats(scene, timeSec, oppObj, oppRootModel);
+
+            oppObj.uModel = oppRootModel;
+            oppObj.uMaterialParams = {3.0f, 0.25f + auraFactor * 0.75f, 0.0f, 0.0f};
+            oppObj.uAccentColor = auraCol;
+            oppObj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
+            DrawMeshToon(sh, oppMesh.body, oppObj, true, viewIndex);
+
+            if (scene.opponent == OpponentId::Peco) {
+                oppObj.uMaterialParams = {3.0f, 0.2f + auraFactor * 0.5f, -1.0f, 0.0f};
+                oppObj.uAccentColor = {1.0f, 0.82f, 0.40f, 1.0f};
+                DrawMeshToon(sh, oppMesh.chest, oppObj, true, viewIndex);
+            }
+
+            if (!isSuperhot) {
+                oppObj.uMaterialParams = {5.0f, 0.0f, 0.0f, auraFactor * 0.85f};
+                oppObj.uAccentColor = auraCol;
+                DrawMeshToon(sh, oppMesh.eyes, oppObj, true, viewIndex);
+            }
         }
 
-        oppObj.uMaterialParams = {5.0f, 0.0f, 0.0f, auraFactor * 0.85f};
-        oppObj.uAccentColor = auraCol;
-        DrawMeshToon(sh, oppMesh.eyes, oppObj, true, viewIndex);
+        // 1e-targets. Objetos Quebraveis (TargetSmash: Bottle, Vase, GlassPane, Bullseye)
+        const Quat tableYawRot = Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, xf.yawRad);
+        auto getTargetVisual = [&](const BreakableTarget& t, const GpuMesh*& outMesh,
+                                   float& outMatType, float& outGlassBoost,
+                                   Vec4& outTint, float& outBobY) {
+            outBobY = 0.0f;
+            switch (t.kind) {
+            case TargetKind::Bottle:
+                outMesh = &bottleMesh;
+                outMatType = 3.0f;
+                outGlassBoost = 0.50f;
+                outTint = {t.color.x, t.color.y, t.color.z, 1.0f};
+                break;
+            case TargetKind::Vase:
+                outMesh = &vaseMesh;
+                outMatType = 3.0f;
+                outGlassBoost = 0.50f;
+                outTint = {t.color.x, t.color.y, t.color.z, 1.0f};
+                break;
+            case TargetKind::GlassPane:
+                outMesh = &glassPaneMesh;
+                outMatType = 3.0f;
+                outGlassBoost = 0.50f;
+                outTint = {t.color.x, t.color.y, t.color.z, 1.0f};
+                outBobY = std::sin(t.bobPhase + timeSec * 2.0f) * 0.016f;
+                break;
+            case TargetKind::Bullseye:
+            default:
+                outMesh = &bullseyeMesh;
+                outMatType = 0.0f;
+                outGlassBoost = 0.0f;
+                outTint = {1.0f, 1.0f, 1.0f, 1.0f};
+                outBobY = std::sin(t.bobPhase + timeSec * 2.0f) * 0.016f;
+                break;
+            }
+        };
+
+        for (const BreakableTarget& t : scene.targets) {
+            if (!t.active) continue;
+            const GpuMesh* mesh = nullptr;
+            float matType = 3.0f;
+            float glassBoost = 0.50f;
+            Vec4 tint{1.0f, 1.0f, 1.0f, 1.0f};
+            float bobY = 0.0f;
+            getTargetVisual(t, mesh, matType, glassBoost, tint, bobY);
+            if (!mesh) continue;
+
+            const Vec3 scale{
+                std::max(0.005f, t.halfExtents.x),
+                std::max(0.005f, t.halfExtents.y),
+                std::max(0.005f, t.halfExtents.z)
+            };
+            obj.uModel = Mat4::TRS({t.posStage.x, t.posStage.y + bobY, t.posStage.z}, tableYawRot, scale);
+            obj.uMaterialParams = {matType, (matType > 2.5f) ? 0.65f : 0.25f, 0.0f, glassBoost};
+            obj.uAccentColor = isSuperhot
+                ? Vec4{1.00f, 0.682f, 0.098f, 1.0f}
+                : Vec4{1.00f, 0.92f, 0.72f, 1.0f};
+            obj.uBaseTint = tint;
+            DrawMeshToon(sh, *mesh, obj, false, viewIndex);
+        }
+        obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
 
         // 1f. Tamura Dojo (Paredes + Piso por ultimo para maximo Early-Z/LRZ)
         obj.uModel = tableWorldBase;
-        obj.uMaterialParams = {6.0f, 0.0f, 0.45f, 0.0f}; // matType 6: DojoWalls + Fresnel Ink Edge
+        obj.uMaterialParams = {6.0f, 0.0f, isSuperhot ? 0.12f : 0.45f, 0.0f}; // matType 6: DojoWalls + Fresnel Ink Edge
         obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
         obj.uBaseTint = tokens.wallColor;
         DrawMeshToon(sh, dojoWallsMesh, obj, false, viewIndex);
@@ -982,10 +1082,33 @@ struct Renderer::Impl {
             if (scene.playerOffhandPaddleActive) {
                 drawPaddleOutline(offhandPaddleModel);
             }
-            drawPaddleOutline(aiPaddleModel);
 
-            // Oponente ativo
-            DrawMeshOutline(sh, oppMesh.body, oppObj, true, 0.0048f, viewIndex);
+            if (!scene.hideOpponent) {
+                drawPaddleOutline(aiPaddleModel);
+
+                // Oponente ativo
+                DrawMeshOutline(sh, oppMesh.body, oppObj, true, 0.0048f, viewIndex);
+            }
+
+            // Alvos quebraveis ativos
+            for (const BreakableTarget& t : scene.targets) {
+                if (!t.active) continue;
+                const GpuMesh* mesh = nullptr;
+                float matType = 3.0f;
+                float glassBoost = 0.50f;
+                Vec4 tint{1.0f, 1.0f, 1.0f, 1.0f};
+                float bobY = 0.0f;
+                getTargetVisual(t, mesh, matType, glassBoost, tint, bobY);
+                if (!mesh) continue;
+
+                const Vec3 scale{
+                    std::max(0.005f, t.halfExtents.x),
+                    std::max(0.005f, t.halfExtents.y),
+                    std::max(0.005f, t.halfExtents.z)
+                };
+                obj.uModel = Mat4::TRS({t.posStage.x, t.posStage.y + bobY, t.posStage.z}, tableYawRot, scale);
+                DrawMeshOutline(sh, *mesh, obj, false, 0.0022f, viewIndex);
+            }
 
             glCullFace(GL_BACK);
         }
@@ -1028,7 +1151,7 @@ struct Renderer::Impl {
         }
 
         // 4a. Aura de energia do oponente (matType = 7) - antes da rede para nao sobrepor a fita
-        if (auraFactor > 0.12f) {
+        if (!scene.hideOpponent && auraFactor > 0.12f) {
             glBlendFunc(GL_SRC_ALPHA, GL_ONE); // Aditivo suave para aura
             oppObj.uMaterialParams = {7.0f, 0.0f, 0.0f, auraFactor};
             oppObj.uAccentColor = {auraCol.x, auraCol.y, auraCol.z, Clamp(auraFactor * 0.55f, 0.0f, 0.70f)};
@@ -1182,6 +1305,40 @@ struct Renderer::Impl {
             glDrawArrays(GL_TRIANGLE_STRIP, 0, static_cast<GLsizei>(count * 2));
         }
 
+        // 4d-shards. Estilhacos Cristalinos girando no ar (TargetSmash)
+        {
+            bool anyShard = false;
+            for (const ShatterShard& s : scene.shards) {
+                if (!s.active) continue;
+                const float maxAge = std::max(s.maxAgeSec, 1e-4f);
+                const float life = Clamp(s.ageSec / maxAge, 0.0f, 1.0f);
+                if (life >= 1.0f) continue;
+
+                const float fade = 1.0f - life * life;
+                const float alpha = Clamp(s.color.w * fade, 0.0f, 1.0f);
+                if (alpha <= 0.01f) continue;
+
+                if (!anyShard) {
+                    glEnable(GL_CULL_FACE);
+                    glCullFace(GL_BACK);
+                    anyShard = true;
+                }
+
+                const float sc = std::max(0.003f, s.scale);
+                obj.uModel = Mat4::TRS(s.posStage, s.rot, {sc, sc, sc});
+                obj.uMaterialParams = {3.0f, 0.85f, 0.0f, 0.75f};
+                obj.uAccentColor = isSuperhot
+                    ? Vec4{1.00f, 0.682f, 0.098f, alpha}
+                    : Vec4{1.00f, 0.90f, 0.70f, alpha};
+                obj.uBaseTint = {s.color.x, s.color.y, s.color.z, alpha};
+                DrawMeshToon(sh, shardMesh, obj, false, viewIndex);
+            }
+            if (anyShard) {
+                obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
+                glDisable(GL_CULL_FACE);
+            }
+        }
+
         // 4e. UI 3D Diegetica (Paineis, Texto & Raio Laser)
         glDepthFunc(GL_LEQUAL);
         if (uiList.quadCount > 0) {
@@ -1309,7 +1466,7 @@ bool Renderer::Initialize(const XrCapabilities& caps) {
     // Malhas estaticas do Tamura Dojo, mesa, bola, raquete e 4 oponentes
     impl_->dojoFloorMesh = UploadMesh(MeshBuilder::CreateDojoFloor(11.0f));
     impl_->dojoWallsMesh = UploadMesh(MeshBuilder::CreateArenaDojo());
-    impl_->boxMesh = UploadMesh(MeshBuilder::CreateBox({1.0f, 1.0f, 1.0f}, {0.16f, 0.19f, 0.25f, 1.0f}));
+    impl_->boxMesh = UploadMesh(MeshBuilder::CreateBox({1.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f}));
     impl_->cylMesh = UploadMesh(MeshBuilder::CreateCylinder(1.0f, 2.0f, 12, {0.2f, 0.2f, 0.25f, 1.0f}, true));
     impl_->tableTopMesh = UploadMesh(MeshBuilder::CreateTableTop(kTableHalfWidth, kTableHalfLength, kTableThickness));
     impl_->netMesh = UploadMesh(MeshBuilder::CreateNetMesh(kNetHalfWidth, kNetHeight));
@@ -1320,6 +1477,11 @@ bool Renderer::Initialize(const XrCapabilities& caps) {
         {0.09f, 0.10f, 0.13f, 1.0f},
         {0.90f, 0.76f, 0.54f, 1.0f}));
     impl_->paddleHandleMesh = UploadMesh(MeshBuilder::CreatePaddleHandle());
+    impl_->bottleMesh = UploadMesh(MeshBuilder::CreateBottleMesh());
+    impl_->vaseMesh = UploadMesh(MeshBuilder::CreateVaseMesh());
+    impl_->glassPaneMesh = UploadMesh(MeshBuilder::CreateGlassPaneMesh());
+    impl_->bullseyeMesh = UploadMesh(MeshBuilder::CreateBullseyeMesh());
+    impl_->shardMesh = UploadMesh(MeshBuilder::CreateShardMesh());
 
     for (uint8_t i = 0; i < 4; ++i) {
         const auto id = static_cast<OpponentId>(i);
@@ -1496,6 +1658,11 @@ void Renderer::Shutdown() {
     DestroyMesh(impl_->ballMesh);
     DestroyMesh(impl_->paddleBladeMesh);
     DestroyMesh(impl_->paddleHandleMesh);
+    DestroyMesh(impl_->bottleMesh);
+    DestroyMesh(impl_->vaseMesh);
+    DestroyMesh(impl_->glassPaneMesh);
+    DestroyMesh(impl_->bullseyeMesh);
+    DestroyMesh(impl_->shardMesh);
     for (auto& om : impl_->opponents) {
         DestroyOpponentMeshes(om);
     }

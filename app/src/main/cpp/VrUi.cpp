@@ -175,6 +175,7 @@ const char* GameModeShortName(GameMode mode) {
         case GameMode::EndlessRally:    return "RALLY";
         case GameMode::SmashPractice:   return "ATTACK DBG";
         case GameMode::ServeBot:        return "SERVE BOT";
+        case GameMode::TargetSmash:     return "TARGETS";
     }
     return "MATCH";
 }
@@ -238,6 +239,7 @@ const char* VisualPresetShortName(VisualPreset preset) {
         case VisualPreset::YuasaInk:        return "YUASA";
         case VisualPreset::MangaBW:         return "MANGA";
         case VisualPreset::TournamentClean: return "CLEAN";
+        case VisualPreset::SuperhotCrystal: return "SUPERHOT";
     }
     return "YUASA";
 }
@@ -857,7 +859,7 @@ void VrUi::BuildMenuPanel(
 
             // PLAY
             case kPlayMode:
-                inOutSettings.gameMode = static_cast<GameMode>((static_cast<uint8_t>(inOutSettings.gameMode) + 1) % 5);
+                inOutSettings.gameMode = static_cast<GameMode>((static_cast<uint8_t>(inOutSettings.gameMode) + 1) % 6);
                 outActions.modeOrOpponentChanged = true;
                 settingsChanged = true;
                 break;
@@ -942,7 +944,7 @@ void VrUi::BuildMenuPanel(
 
             // VISUAL / AUDIO
             case kStylePreset:
-                inOutSettings.visualPreset = static_cast<VisualPreset>((static_cast<uint8_t>(inOutSettings.visualPreset) + 1) % 3);
+                inOutSettings.visualPreset = static_cast<VisualPreset>((static_cast<uint8_t>(inOutSettings.visualPreset) + 1) % 4);
                 settingsChanged = true;
                 break;
             case kStyleOutlines:

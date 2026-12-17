@@ -57,6 +57,12 @@ private:
     uint32_t rngState_ = 0x51A7BEEFu;
 
     std::array<ImpactSpark, kMaxImpactSparks> sparks_{};
+    std::array<BreakableTarget, kMaxBreakableTargets> targetsTable_{};
+    std::array<ShatterShard, kMaxShatterShards> shardsTable_{};
+    std::array<float, kMaxBreakableTargets> targetBaseX_{};
+    uint32_t targetWave_ = 1;
+    uint32_t targetsDestroyed_ = 0;
+    uint32_t waveTargetCount_ = 0;
 
     PaddleState ComputePlayerPaddleFromHand(const HandInput& hand, Hand whichHand, const GameSettings& s) const;
     void ProcessPhysicsEvents(
@@ -68,6 +74,8 @@ private:
     void AdvanceServer(const GameSettings& s);
     void LaunchTrainingBall(const GameSettings& s);
     void LaunchSmashSetupBall(const GameSettings& s);
+    void SpawnTargetWave(float tableHeight);
+    void SpawnShatterExplosion(const Vec3& posTable, const Vec3& ballVel, const Vec4& color, TargetKind kind);
     void SpawnSpark(const Vec3& posStage, const Vec3& normalStage, const Vec4& color, float scale);
     void ClearTrail();
     float NextRand01();

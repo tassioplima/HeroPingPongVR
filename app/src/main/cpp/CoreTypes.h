@@ -39,6 +39,8 @@ inline constexpr float kPaddleHalfThickness = 0.007f;
 
 inline constexpr uint32_t kMaxTrailPoints = 24;
 inline constexpr uint32_t kMaxImpactSparks = 8;
+inline constexpr uint32_t kMaxBreakableTargets = 10;
+inline constexpr uint32_t kMaxShatterShards = 48;
 inline constexpr uint32_t kMaxFrameEvents = 16;
 inline constexpr uint32_t kMaxAudioTriggers = 32;
 inline constexpr uint32_t kMaxUiQuads = 512;
@@ -296,7 +298,8 @@ enum class ColorSpaceMode : uint8_t {
 enum class VisualPreset : uint8_t {
     YuasaInk = 0,
     MangaBW = 1,
-    TournamentClean = 2
+    TournamentClean = 2,
+    SuperhotCrystal = 3
 };
 
 enum class GameMode : uint8_t {
@@ -304,7 +307,15 @@ enum class GameMode : uint8_t {
     TrainingMachine = 1,
     EndlessRally = 2,
     SmashPractice = 3,
-    ServeBot = 4
+    ServeBot = 4,
+    TargetSmash = 5
+};
+
+enum class TargetKind : uint8_t {
+    Bottle = 0,
+    Vase = 1,
+    GlassPane = 2,
+    Bullseye = 3
 };
 
 enum class BotReturnStyle : uint8_t {
@@ -373,7 +384,8 @@ enum class AudioCueType : uint8_t {
     ServeLet = 8,
     UiHover = 9,
     UiClick = 10,
-    MatchVictory = 11
+    MatchVictory = 11,
+    GlassShatter = 12
 };
 
 // ============================================================================
@@ -585,6 +597,27 @@ struct ImpactSpark {
     bool active = false;
 };
 
+struct BreakableTarget {
+    Vec3 posStage{};
+    Vec3 halfExtents{0.05f, 0.12f, 0.05f};
+    Vec4 color{0.15f, 0.85f, 0.70f, 0.85f};
+    TargetKind kind = TargetKind::Bottle;
+    bool active = false;
+    float bobPhase = 0.0f;
+};
+
+struct ShatterShard {
+    Vec3 posStage{};
+    Vec3 velStage{};
+    Quat rot = Quat::Identity();
+    Vec3 angVel{};
+    Vec4 color{0.85f, 0.96f, 1.0f, 0.90f};
+    float scale = 0.04f;
+    float ageSec = 0.0f;
+    float maxAgeSec = 1.4f;
+    bool active = false;
+};
+
 struct MatchState {
     GameMode mode = GameMode::Match;
     OpponentId opponent = OpponentId::Smile;
@@ -651,6 +684,9 @@ struct SceneRenderState {
     SpinClass trailSpinClass = SpinClass::Flat;
 
     std::array<ImpactSpark, kMaxImpactSparks> sparks{};
+    std::array<BreakableTarget, kMaxBreakableTargets> targets{};
+    std::array<ShatterShard, kMaxShatterShards> shards{};
+    bool hideOpponent = false;
 
     bool animeOutlines = true;
     bool animeSpeedLines = true;

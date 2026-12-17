@@ -181,7 +181,8 @@ void TriggerVoice(Voice& v, const AudioTrigger& t, float sr, uint32_t seed) {
         case AudioCueType::TableBounce:
         case AudioCueType::NetClip:
         case AudioCueType::FloorBounce:
-        case AudioCueType::SmashImpact: {
+        case AudioCueType::SmashImpact:
+        case AudioCueType::GlassShatter: {
             constexpr float kRefDist = 0.85f;
             distAtten = Clamp(kRefDist / (kRefDist + 0.55f * std::max(0.0f, distM - kRefDist)),
                               0.15f, 1.0f);
@@ -367,6 +368,28 @@ void TriggerVoice(Voice& v, const AudioTrigger& t, float sr, uint32_t seed) {
             SetPartial(v, 2, 783.99f, 0.30f, 0.220f, 170.0f, 3.0f, sr);
             SetPartial(v, 3, 1046.50f, 0.38f, 0.360f, 260.0f, 4.0f, sr);
             v.totalSamples = MsToSamples(1250.0f, sr);
+            break;
+        }
+
+        case AudioCueType::GlassShatter: {
+            cueGain = 0.65f + 0.35f * intensity;
+            // Transiente seco de impacto/estalo (~15 ms) + 4 parciais inarmonicos vitreos com micro-delays (0-45 ms)
+            ConfigureBandpass(v, 5400.0f, 0.90f, sr);
+            v.noiseAmp = 0.72f * (0.60f + 0.40f * intensity);
+            v.noiseEnv = 1.0f;
+            v.noiseDecay = DecayFromTau(0.008f, sr);
+            v.noiseAttackSamples = MsToSamples(0.3f, sr);
+
+            const float p0Var = 1.0f + 0.03f * NextWhiteNoise(v.rngState);
+            const float p1Var = 1.0f + 0.03f * NextWhiteNoise(v.rngState);
+            const float p2Var = 1.0f + 0.03f * NextWhiteNoise(v.rngState);
+            const float p3Var = 1.0f + 0.03f * NextWhiteNoise(v.rngState);
+
+            SetPartial(v, 0, 3400.0f * p0Var, 0.38f, 0.085f, 0.0f, 0.35f, sr);
+            SetPartial(v, 1, 4900.0f * p1Var, 0.34f, 0.095f, 11.0f, 0.35f, sr);
+            SetPartial(v, 2, 6700.0f * p2Var, 0.30f, 0.075f, 24.0f, 0.30f, sr);
+            SetPartial(v, 3, 8200.0f * p3Var, 0.26f, 0.065f, 42.0f, 0.30f, sr);
+            v.totalSamples = MsToSamples(320.0f, sr);
             break;
         }
     }
@@ -569,7 +592,8 @@ struct AudioEngine::Impl {
 
                 if (trig.cue == AudioCueType::PaddleHit) {
                     self->sfxEnv = std::max(self->sfxEnv, 0.18f * sfxDuckScale);
-                } else if (trig.cue == AudioCueType::SmashImpact) {
+                } else if (trig.cue == AudioCueType::SmashImpact ||
+                           trig.cue == AudioCueType::GlassShatter) {
                     self->sfxEnv = std::max(self->sfxEnv, 0.48f * sfxDuckScale);
                 } else if (trig.cue == AudioCueType::PointWin ||
                            trig.cue == AudioCueType::PointLose ||
