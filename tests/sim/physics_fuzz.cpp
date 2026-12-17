@@ -431,9 +431,30 @@ void BreakGlassFeederChecks() {
     TableTransform xf{};
     in.hands[0].gripPos = xf.TableToStage({-0.30f, 1.00f, 1.60f});
     in.hands[1].gripPos = xf.TableToStage({0.30f, 1.00f, 1.60f});
+
+    // Comeca no MANUAL: sem bola caindo sozinha
+    bool anyDropManual = false;
+    for (int f = 0; f < static_cast<int>(3.0f / dt); ++f) {
+        g.Update(in, s, false, scene, m, out);
+        anyDropManual = anyDropManual || (m.phase == RallyPhase::ServeToss);
+    }
+    CHECK(!anyDropManual, "BreakGlass: ball fell before X was tapped (should start manual)");
+
+    // TOQUE rapido em X liga o infinito
+    auto tapX = [&]() {
+        in.hands[0].primaryBtnJustPressed = true;
+        in.hands[0].primaryBtnDown = true;
+        g.Update(in, s, false, scene, m, out);
+        in.hands[0].primaryBtnJustPressed = false;
+        g.Update(in, s, false, scene, m, out);
+        in.hands[0].primaryBtnDown = false;
+        g.Update(in, s, false, scene, m, out);
+    };
+    tapX();
+
     int drops = 0;
     float longestServeToss = 0.0f, cur = 0.0f, firstDrop = -1.0f;
-    RallyPhase prev = m.phase;
+    RallyPhase prev = RallyPhase::WaitingForServe; // o toque ja solta a 1a bola
     for (int f = 0; f < static_cast<int>(20.0f / dt); ++f) {
         g.Update(in, s, false, scene, m, out);
         if (m.phase == RallyPhase::ServeToss) {
@@ -460,21 +481,26 @@ void BreakGlassFeederChecks() {
     CHECK(longestServeToss < 2.6f, "BreakGlass: ball hung %.2f s", longestServeToss);
     CHECK(active >= 6, "BreakGlass: wave has %d targets", active);
 
-    // SEGURAR X: bola vai para a mao, acompanha a mao; SOLTAR trava o ponto de queda ali
+    // SEGURAR X: bola vai para a mao, acompanha a mao; SOLTAR solta a bola ali e vira o ponto de queda
     in.hands[0].gripPos = xf.TableToStage({-0.40f, 1.10f, 1.20f});
     in.hands[0].primaryBtnJustPressed = true;
     in.hands[0].primaryBtnDown = true;
     g.Update(in, s, false, scene, m, out);
     in.hands[0].primaryBtnJustPressed = false;
-    for (int f = 0; f < 60; ++f) { // carrega a bola ate outro lugar
+    for (int f = 0; f < 60; ++f) { // carrega a bola ate outro lugar (passa do tempo de segurar)
         const float t = static_cast<float>(f) / 59.0f;
         in.hands[0].gripPos = xf.TableToStage({-0.40f + 0.20f * t, 1.10f + 0.20f * t, 1.20f - 0.30f * t});
         g.Update(in, s, false, scene, m, out);
     }
     const Vec3 handNow = in.hands[0].gripPos + Vec3{0.0f, 0.06f, 0.0f};
     CHECK(Length(scene.ballStage.pos - handNow) < 0.03f, "BreakGlass: held ball does not follow the hand");
+    in.hands[0].linearVel = xf.TableToStageDir({0.0f, 1.5f, -2.0f}); // joga a bola para frente
     in.hands[0].primaryBtnDown = false;
     g.Update(in, s, false, scene, m, out);
+    in.hands[0].linearVel = {};
+    CHECK(m.phase == RallyPhase::ServeToss, "BreakGlass: released ball is not in play");
+    CHECK(scene.ballStage.vel.y > 0.3f || Length(scene.ballStage.vel) > 1.0f,
+          "BreakGlass: released ball ignored the hand throw");
     CHECK(scene.glassDropAnchor.w > 0.5f, "BreakGlass: releasing X did not lock the drop point");
     CHECK(Length(Vec3{scene.glassDropAnchor.x, scene.glassDropAnchor.y, scene.glassDropAnchor.z} - handNow) < 0.03f,
           "BreakGlass: drop point is not where the ball was released");
@@ -487,6 +513,17 @@ void BreakGlassFeederChecks() {
         }
     }
     CHECK(sawNearAnchor, "BreakGlass: ball did not drop from the locked point");
+
+    // Outro TOQUE desliga o infinito: depois da bola atual, nada mais cai
+    tapX();
+    int dropsOff = 0;
+    RallyPhase pv = m.phase;
+    for (int f = 0; f < static_cast<int>(8.0f / dt); ++f) {
+        g.Update(in, s, false, scene, m, out);
+        if (f > static_cast<int>(3.0f / dt) && m.phase == RallyPhase::ServeToss && pv != RallyPhase::ServeToss) dropsOff++;
+        pv = m.phase;
+    }
+    CHECK(dropsOff == 0, "BreakGlass: %d balls fell after tapping X off", dropsOff);
 
     // Niveis: nomes em ciclo de 7 e pontos por tipo
     CHECK(std::string(GameLogic::TargetLevelName(4)) == "BALLOON SKY", "level 4 name");
