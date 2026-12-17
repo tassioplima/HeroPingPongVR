@@ -363,7 +363,8 @@ enum WidgetId : int32_t {
     kPhysYawInc = 414,
     kPhysRollDec = 415,
     kPhysRollInc = 416,
-    kPhysAutoAlign = 417
+    kPhysAutoAlign = 417,
+    kPhysDualPaddle = 418
 };
 
 struct PanelBasis {
@@ -791,7 +792,7 @@ void VrUi::BuildMenuPanel(
         addCellRect(kPaddleHand, kColL, kRow6[0], kRowH6);
         addCellRect(kPaddleGrip, kColR, kRow6[0], kRowH6);
         addCellRect(kPaddleRubber, kColL, kRow6[1], kRowH6);
-        addCellRect(kPhysOneCtrl, kColR, kRow6[1], kRowH6);
+        addCellRect(kPhysDualPaddle, kColR, kRow6[1], kRowH6);
         addStepperRects(kPaddlePitchDec, kPaddlePitchInc, kColL, kRow6[2], kRowH6);
         addStepperRects(kPhysYawDec, kPhysYawInc, kColR, kRow6[2], kRowH6);
         addStepperRects(kPhysRollDec, kPhysRollInc, kColL, kRow6[3], kRowH6);
@@ -1033,6 +1034,10 @@ void VrUi::BuildMenuPanel(
                 inOutSettings.oneControllerMode = !inOutSettings.oneControllerMode;
                 settingsChanged = true;
                 break;
+            case kPhysDualPaddle:
+                inOutSettings.dualPaddleMode = !inOutSettings.dualPaddleMode;
+                settingsChanged = true;
+                break;
 
             default:
                 break;
@@ -1209,9 +1214,11 @@ void VrUi::BuildMenuPanel(
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPaddleRubber,
                   kColL, kRow6[1], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
 
-        std::snprintf(lbl, sizeof(lbl), "1-CTRL: %s", inOutSettings.oneControllerMode ? "ON" : "OFF");
-        AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPhysOneCtrl,
-                  kColR, kRow6[1], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
+        std::snprintf(lbl, sizeof(lbl), "2-PADDLE: %s", inOutSettings.dualPaddleMode ? "ON" : "OFF");
+        AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPhysDualPaddle,
+                  kColR, kRow6[1], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_,
+                  kColBtnIdle, kColBtnHover,
+                  inOutSettings.dualPaddleMode ? kColTextCyan : kColTextWhite);
 
         std::snprintf(lbl, sizeof(lbl), "PITCH: %+d", static_cast<int>(std::lround(inOutSettings.gripPitchOffsetDeg)));
         AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPaddlePitchDec, kPaddlePitchInc,

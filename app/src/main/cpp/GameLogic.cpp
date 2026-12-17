@@ -56,6 +56,15 @@ inline Vec4 SpinTrailSparkColor(SpinClass sc) {
     }
 }
 
+inline PaddleState PaddleToStage(const TableTransform& xf, const PaddleState& src) {
+    PaddleState dst = src;
+    dst.pos = xf.TableToStage(src.pos);
+    dst.rot = xf.TableToStageRot(src.rot);
+    dst.linearVel = xf.TableToStageDir(src.linearVel);
+    dst.angularVel = xf.TableToStageDir(src.angularVel);
+    return dst;
+}
+
 } // namespace
 
 float GameLogic::NextRand01() {
@@ -119,6 +128,11 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
     playerPaddlePrev_.pos = {0.15f, h + 0.20f, 1.48f};
     playerPaddleCurr_ = playerPaddlePrev_;
 
+    playerOffhandPaddlePrev_ = PaddleState{};
+    playerOffhandPaddlePrev_.pos = {-0.15f, h + 0.20f, 1.48f};
+    playerOffhandPaddleCurr_ = playerOffhandPaddlePrev_;
+    playerOffhandPaddleActive_ = false;
+
     aiPaddlePrev_ = PaddleState{};
     aiPaddlePrev_.pos = {0.0f, h + 0.28f, -1.58f};
     aiPaddleCurr_ = aiPaddlePrev_;
@@ -169,26 +183,42 @@ void GameLogic::RecenterTable(const Vec3& hmdPosStage, const Quat& hmdRotStage, 
     tableTransform_.yawRad = std::atan2(-forward.x, -forward.z);
 }
 
-PaddleState GameLogic::ComputePlayerPaddleFromHand(const HandInput& hand, const GameSettings& s) const {
+PaddleState GameLogic::ComputePlayerPaddleFromHand(const HandInput& hand, Hand whichHand, const GameSettings& s) const {
     PaddleState p{};
     const Vec3 gripPosTable = tableTransform_.StageToTable(hand.gripPos);
     const Quat gripRotTable = tableTransform_.StageToTableRot(hand.gripRot).Normalized();
     const Vec3 gripVelTable = tableTransform_.StageToTableDir(hand.linearVel);
     const Vec3 gripAngTable = tableTransform_.StageToTableDir(hand.angularVel);
 
-    // Ergonomia da raquete em relacao ao Touch Controller (Meta Quest 2)
-    const float basePitchDeg = (s.gripStyle == GripStyle::Penhold) ? -68.0f : -78.0f;
-    const float handSign = (s.dominantHand == Hand::Right) ? -1.0f : 1.0f;
-    const float baseFaceRollDeg = (s.gripStyle == GripStyle::Penhold) ? (handSign * 65.0f) : (handSign * 82.0f);
+    Quat gripOffsetRot = Quat::Identity();
+    Vec3 bladeOffsetLocal{};
 
-    const float pitchRad = (basePitchDeg + Clamp(s.gripPitchOffsetDeg, -45.0f, 45.0f)) * (kPi / 180.0f);
-    const float yawRad = Clamp(s.gripYawOffsetDeg, -45.0f, 45.0f) * (kPi / 180.0f);
-    const float rollRad = (baseFaceRollDeg + Clamp(s.gripRollOffsetDeg, -45.0f, 45.0f)) * (kPi / 180.0f);
+    if (hand.isHandTracked) {
+        // OpenXR XR_HAND_JOINT_PALM_EXT: -Y aponta para fora da palma, -Z para os dedos.
+        // Girar +90 deg em X (com 180 deg em Z) alinha +Y da lamina aos dedos (-Z)
+        // e mantem a face +Z (borracha vermelha) paralela a palma (-Y).
+        const float pitchOffRad = Clamp(s.gripPitchOffsetDeg, -45.0f, 45.0f) * (kPi / 180.0f);
+        const float yawOffRad = Clamp(s.gripYawOffsetDeg, -45.0f, 45.0f) * (kPi / 180.0f);
+        const float rollOffRad = Clamp(s.gripRollOffsetDeg, -45.0f, 45.0f) * (kPi / 180.0f);
+        const Quat palmBaseRot = (Quat::FromAxisAngle({1.0f, 0.0f, 0.0f}, 90.0f * (kPi / 180.0f))
+            * Quat::FromAxisAngle({0.0f, 0.0f, 1.0f}, kPi)).Normalized();
+        gripOffsetRot = (palmBaseRot * Quat::FromEulerYXZ(yawOffRad, pitchOffRad, rollOffRad)).Normalized();
+        bladeOffsetLocal = {0.0f, 0.0f, -0.025f};
+    } else {
+        // Ergonomia da raquete em relacao ao Touch Controller (Meta Quest 2)
+        const float basePitchDeg = (s.gripStyle == GripStyle::Penhold) ? -68.0f : -78.0f;
+        const float handSign = (whichHand == Hand::Right) ? -1.0f : 1.0f;
+        const float baseFaceRollDeg = (s.gripStyle == GripStyle::Penhold) ? (handSign * 65.0f) : (handSign * 82.0f);
 
-    const Quat gripOffsetRot = (Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, yawRad)
-        * Quat::FromAxisAngle({1.0f, 0.0f, 0.0f}, pitchRad)
-        * Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, rollRad)).Normalized();
-    const Vec3 bladeOffsetLocal{0.0f, 0.020f, -0.115f};
+        const float pitchRad = (basePitchDeg + Clamp(s.gripPitchOffsetDeg, -45.0f, 45.0f)) * (kPi / 180.0f);
+        const float yawRad = Clamp(s.gripYawOffsetDeg, -45.0f, 45.0f) * (kPi / 180.0f);
+        const float rollRad = (baseFaceRollDeg + Clamp(s.gripRollOffsetDeg, -45.0f, 45.0f)) * (kPi / 180.0f);
+
+        gripOffsetRot = (Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, yawRad)
+            * Quat::FromAxisAngle({1.0f, 0.0f, 0.0f}, pitchRad)
+            * Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, rollRad)).Normalized();
+        bladeOffsetLocal = {0.0f, 0.020f, -0.115f};
+    }
 
     p.rot = (gripRotTable * gripOffsetRot).Normalized();
     const Vec3 offsetWorld = gripRotTable.RotateVec(bladeOffsetLocal);
@@ -447,8 +477,17 @@ void GameLogic::ProcessPhysicsEvents(
                 trig.sweetSpot = ev.sweetSpot;
                 PushAudio(out, trig);
 
+                const Hand offhandHand = (s.dominantHand == Hand::Right) ? Hand::Left : Hand::Right;
+                Hand hitHand = s.dominantHand;
+                if (playerOffhandPaddleActive_) {
+                    const float dDom = LengthSq(ev.worldPosTable - playerPaddleCurr_.pos);
+                    const float dOff = LengthSq(ev.worldPosTable - playerOffhandPaddleCurr_.pos);
+                    if (dOff < dDom) {
+                        hitHand = offhandHand;
+                    }
+                }
                 PushHaptic(out, Haptics::BuildPaddleHitPulse(
-                    s.dominantHand, ev.impactSpeed, ev.spinRpm, ev.sweetSpot));
+                    hitHand, ev.impactSpeed, ev.spinRpm, ev.sweetSpot));
 
                 SpawnSpark(
                     posStage,
@@ -751,12 +790,21 @@ void GameLogic::Update(
     const HandInput& domHand = input.hands[domIdx];
     const HandInput& offHand = input.hands[offIdx];
 
+    const Hand offhandHand = (settings.dominantHand == Hand::Right) ? Hand::Left : Hand::Right;
     playerPaddlePrev_ = playerPaddleCurr_;
     if (domHand.tracked) {
-        playerPaddleCurr_ = ComputePlayerPaddleFromHand(domHand, settings);
+        playerPaddleCurr_ = ComputePlayerPaddleFromHand(domHand, settings.dominantHand, settings);
     } else {
         playerPaddleCurr_.linearVel = {};
         playerPaddleCurr_.angularVel = {};
+    }
+
+    playerOffhandPaddlePrev_ = playerOffhandPaddleCurr_;
+    if (!settings.oneControllerMode && offHand.tracked) {
+        playerOffhandPaddleCurr_ = ComputePlayerPaddleFromHand(offHand, offhandHand, settings);
+    } else {
+        playerOffhandPaddleCurr_.linearVel = {};
+        playerOffhandPaddleCurr_.angularVel = {};
     }
 
     aiPaddlePrev_ = aiPaddleCurr_;
@@ -873,24 +921,32 @@ void GameLogic::Update(
                 }
             }
         }
+    }
 
-        if (ball_.active && !ball_.heldForServe) {
-            const PhysicsStepResult stepRes = physics_.StepFrame(
-                ball_,
-                playerPaddlePrev_, playerPaddleCurr_,
-                aiPaddlePrev_, aiPaddleCurr_,
-                dt,
-                settings);
+    const bool offhandPaddleActive =
+        settings.dualPaddleMode && !settings.oneControllerMode && offHand.tracked &&
+        !(ball_.active && ball_.heldForServe) &&
+        (match_.phase != RallyPhase::ServeToss);
+    playerOffhandPaddleActive_ = offhandPaddleActive;
 
-            ProcessPhysicsEvents(stepRes, hmdPosTable, settings, outAudioHaptics);
+    if (!uiBlocksGameplay && ball_.active && !ball_.heldForServe) {
+        const PhysicsStepResult stepRes = physics_.StepFrame(
+            ball_,
+            playerPaddlePrev_, playerPaddleCurr_,
+            aiPaddlePrev_, aiPaddleCurr_,
+            dt,
+            settings,
+            offhandPaddleActive ? &playerOffhandPaddlePrev_ : nullptr,
+            offhandPaddleActive ? &playerOffhandPaddleCurr_ : nullptr);
 
-            // Verifica limites externos da arena caso a bola saia da sala sem tocar o chao
-            if (ball_.active && (std::fabs(ball_.pos.x) > 3.2f || std::fabs(ball_.pos.z) > 4.0f || ball_.pos.y < -0.5f)) {
-                const MatchSide other = (match_.lastHitter == MatchSide::Player) ? MatchSide::Ai : MatchSide::Player;
-                const bool validBounceOnOpp = (match_.lastBounceSide != match_.lastHitter) && (match_.bouncesOnCurrentSide >= 1);
-                const MatchSide winner = validBounceOnOpp ? match_.lastHitter : other;
-                AwardPoint(winner, (winner == MatchSide::Player) ? "POINT PLAYER!" : "OUT OF BOUNDS", settings, outAudioHaptics);
-            }
+        ProcessPhysicsEvents(stepRes, hmdPosTable, settings, outAudioHaptics);
+
+        // Verifica limites externos da arena caso a bola saia da sala sem tocar o chao
+        if (ball_.active && (std::fabs(ball_.pos.x) > 3.2f || std::fabs(ball_.pos.z) > 4.0f || ball_.pos.y < -0.5f)) {
+            const MatchSide other = (match_.lastHitter == MatchSide::Player) ? MatchSide::Ai : MatchSide::Player;
+            const bool validBounceOnOpp = (match_.lastBounceSide != match_.lastHitter) && (match_.bouncesOnCurrentSide >= 1);
+            const MatchSide winner = validBounceOnOpp ? match_.lastHitter : other;
+            AwardPoint(winner, (winner == MatchSide::Player) ? "POINT PLAYER!" : "OUT OF BOUNDS", settings, outAudioHaptics);
         }
     }
 
@@ -936,17 +992,10 @@ void GameLogic::Update(
     outScene.ballStage.spinRadPerSec = tableTransform_.TableToStageDir(ball_.spinRadPerSec);
     outScene.ballStage.visualRot = tableTransform_.TableToStageRot(ball_.visualRot);
 
-    outScene.playerPaddleStage = playerPaddleCurr_;
-    outScene.playerPaddleStage.pos = tableTransform_.TableToStage(playerPaddleCurr_.pos);
-    outScene.playerPaddleStage.rot = tableTransform_.TableToStageRot(playerPaddleCurr_.rot);
-    outScene.playerPaddleStage.linearVel = tableTransform_.TableToStageDir(playerPaddleCurr_.linearVel);
-    outScene.playerPaddleStage.angularVel = tableTransform_.TableToStageDir(playerPaddleCurr_.angularVel);
-
-    outScene.aiPaddleStage = aiPaddleCurr_;
-    outScene.aiPaddleStage.pos = tableTransform_.TableToStage(aiPaddleCurr_.pos);
-    outScene.aiPaddleStage.rot = tableTransform_.TableToStageRot(aiPaddleCurr_.rot);
-    outScene.aiPaddleStage.linearVel = tableTransform_.TableToStageDir(aiPaddleCurr_.linearVel);
-    outScene.aiPaddleStage.angularVel = tableTransform_.TableToStageDir(aiPaddleCurr_.angularVel);
+    outScene.playerPaddleStage = PaddleToStage(tableTransform_, playerPaddleCurr_);
+    outScene.playerOffhandPaddleActive = offhandPaddleActive;
+    outScene.playerOffhandPaddleStage = PaddleToStage(tableTransform_, playerOffhandPaddleCurr_);
+    outScene.aiPaddleStage = PaddleToStage(tableTransform_, aiPaddleCurr_);
 
     outScene.offhandVisible = (!settings.oneControllerMode && offHand.tracked);
     outScene.offhandPosStage = offHand.gripPos;

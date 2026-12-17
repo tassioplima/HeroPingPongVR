@@ -381,6 +381,7 @@ struct XrCapabilities {
     bool extPerfSettings = false;
     bool extColorSpace = false;
     bool extThermalQuery = false;
+    bool extHandTracking = false;
 
     bool glMultiview2 = false;
     bool glMultiviewMsaaRtt = false;
@@ -423,6 +424,8 @@ struct GameSettings {
     Hand dominantHand = Hand::Right;
     GripStyle gripStyle = GripStyle::Shakehand;
     RubberType rubberType = RubberType::Allround;
+    bool dualPaddleMode = true;              // Duas raquetes (mao direita + esquerda)
+    bool handTrackingEnabled = true;         // Mao sem controles via XR_EXT_hand_tracking
     float gripPitchOffsetDeg = 0.0f;         // [-45.0, +45.0]
     float gripYawOffsetDeg = 0.0f;           // [-45.0, +45.0]
     float gripRollOffsetDeg = 0.0f;          // [-45.0, +45.0]
@@ -448,6 +451,7 @@ struct GameSettings {
 // ============================================================================
 struct HandInput {
     bool tracked = false;
+    bool isHandTracked = false; // true quando rastreado sem controle (mao nua XR_EXT_hand_tracking)
     Vec3 gripPos{};
     Quat gripRot = Quat::Identity();
     Vec3 linearVel{};
@@ -621,6 +625,8 @@ struct SceneRenderState {
 
     BallState ballStage{};
     PaddleState playerPaddleStage{};
+    PaddleState playerOffhandPaddleStage{};
+    bool playerOffhandPaddleActive = false;
     PaddleState aiPaddleStage{};
     Vec3 offhandPosStage{};
     Quat offhandRotStage = Quat::Identity();

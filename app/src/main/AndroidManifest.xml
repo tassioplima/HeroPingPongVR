@@ -1,10 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="com.oculus.permission.HAND_TRACKING" />
+
     <uses-feature
         android:name="android.hardware.vr.headtracking"
         android:required="true"
         android:version="1" />
+    <uses-feature
+        android:name="oculus.software.handtracking"
+        android:required="false" />
     <uses-feature
         android:name="android.hardware.vulkan.level"
         android:required="false" />
@@ -21,6 +26,12 @@
         <meta-data
             android:name="com.oculus.supportedDevices"
             android:value="quest|quest2|questpro|quest3|quest3s" />
+        <meta-data
+            android:name="com.oculus.handtracking.frequency"
+            android:value="HIGH" />
+        <meta-data
+            android:name="com.oculus.handtracking.version"
+            android:value="V2.0" />
 
         <activity
             android:name="android.app.NativeActivity"

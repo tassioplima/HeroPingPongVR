@@ -823,16 +823,26 @@ struct Renderer::Impl {
         const bool isYuasa = (scene.visualPreset == VisualPreset::YuasaInk);
         const float heroRim = isYuasa ? 0.45f : 0.0f;
 
-        // 1a. Raquete do Jogador
-        const Mat4 playerPaddleModel = Mat4::TRS(scene.playerPaddleStage.pos, scene.playerPaddleStage.rot);
-        obj.uModel = playerPaddleModel;
-        obj.uMaterialParams = {4.0f, heroRim, 0.0f, 0.0f}; // Lamina: mantem borracha vermelha em MangaBW
-        obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
-        obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
-        DrawMeshToon(sh, paddleBladeMesh, obj, false, viewIndex);
+        auto drawPaddleToon = [&](const Mat4& model) {
+            obj.uModel = model;
+            obj.uMaterialParams = {4.0f, heroRim, 0.0f, 0.0f}; // Lamina: mantem borracha vermelha em MangaBW
+            obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
+            obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
+            DrawMeshToon(sh, paddleBladeMesh, obj, false, viewIndex);
 
-        obj.uMaterialParams = {0.0f, isYuasa ? 0.38f : 0.0f, 0.0f, 0.0f}; // Cabo madeira flared
-        DrawMeshToon(sh, paddleHandleMesh, obj, false, viewIndex);
+            obj.uMaterialParams = {0.0f, isYuasa ? 0.38f : 0.0f, 0.0f, 0.0f}; // Cabo madeira flared
+            DrawMeshToon(sh, paddleHandleMesh, obj, false, viewIndex);
+        };
+
+        // 1a. Raquete(s) do Jogador
+        const Mat4 playerPaddleModel = Mat4::TRS(scene.playerPaddleStage.pos, scene.playerPaddleStage.rot);
+        drawPaddleToon(playerPaddleModel);
+
+        Mat4 offhandPaddleModel = Mat4::Identity();
+        if (scene.playerOffhandPaddleActive) {
+            offhandPaddleModel = Mat4::TRS(scene.playerOffhandPaddleStage.pos, scene.playerOffhandPaddleStage.rot);
+            drawPaddleToon(offhandPaddleModel);
+        }
 
         // 1b. Bola 40+ ABS (matType = 4: Selective Color no MangaBW + brilho flamejante no YuasaInk)
         const Mat4 ballModel = Mat4::TRS(scene.ballStage.pos, scene.ballStage.visualRot);
@@ -900,14 +910,7 @@ struct Renderer::Impl {
 
         // 1d. Raquete da IA
         const Mat4 aiPaddleModel = Mat4::TRS(scene.aiPaddleStage.pos, scene.aiPaddleStage.rot);
-        obj.uModel = aiPaddleModel;
-        obj.uMaterialParams = {4.0f, heroRim, 0.0f, 0.0f};
-        obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
-        obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
-        DrawMeshToon(sh, paddleBladeMesh, obj, false, viewIndex);
-
-        obj.uMaterialParams = {0.0f, isYuasa ? 0.38f : 0.0f, 0.0f, 0.0f};
-        DrawMeshToon(sh, paddleHandleMesh, obj, false, viewIndex);
+        drawPaddleToon(aiPaddleModel);
 
         // 1e. Oponente Estilizado (14 ossos rigidos)
         const uint32_t oppIdx = std::min<uint32_t>(static_cast<uint32_t>(scene.opponent), 3u);
@@ -968,14 +971,18 @@ struct Renderer::Impl {
                 DrawMeshOutline(sh, ballMesh, obj, false, 0.0018f, viewIndex);
             }
 
-            // Raquete Jogador & IA
-            obj.uModel = playerPaddleModel;
-            DrawMeshOutline(sh, paddleBladeMesh, obj, false, 0.0032f, viewIndex);
-            DrawMeshOutline(sh, paddleHandleMesh, obj, false, 0.0028f, viewIndex);
+            auto drawPaddleOutline = [&](const Mat4& model) {
+                obj.uModel = model;
+                DrawMeshOutline(sh, paddleBladeMesh, obj, false, 0.0032f, viewIndex);
+                DrawMeshOutline(sh, paddleHandleMesh, obj, false, 0.0028f, viewIndex);
+            };
 
-            obj.uModel = aiPaddleModel;
-            DrawMeshOutline(sh, paddleBladeMesh, obj, false, 0.0032f, viewIndex);
-            DrawMeshOutline(sh, paddleHandleMesh, obj, false, 0.0028f, viewIndex);
+            // Raquetes Jogador & IA
+            drawPaddleOutline(playerPaddleModel);
+            if (scene.playerOffhandPaddleActive) {
+                drawPaddleOutline(offhandPaddleModel);
+            }
+            drawPaddleOutline(aiPaddleModel);
 
             // Oponente ativo
             DrawMeshOutline(sh, oppMesh.body, oppObj, true, 0.0048f, viewIndex);

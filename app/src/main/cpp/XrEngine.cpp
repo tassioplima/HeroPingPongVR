@@ -189,11 +189,17 @@ struct XrEngine::Impl {
     std::array<bool, 2> prevPrimaryDown{false, false};
     std::array<bool, 2> prevSecondaryDown{false, false};
     bool prevMenuDown = false;
+    std::array<bool, 2> prevHandPinchDown{false, false};
+    std::array<bool, 2> prevHandMiddlePinchDown{false, false};
+    std::array<bool, 2> prevWasHandTracked{false, false};
     std::array<bool, 2> prevGripValid{false, false};
     std::array<Vec3, 2> prevGripPos{};
     std::array<Quat, 2> prevGripRot{Quat::Identity(), Quat::Identity()};
     std::array<OneEuroVec3, 2> linearVelFilter{};
     std::array<OneEuroVec3, 2> angularVelFilter{};
+
+    // Hand tracking (XR_EXT_hand_tracking)
+    std::array<XrHandTrackerEXT, 2> handTrackers{XR_NULL_HANDLE, XR_NULL_HANDLE};
 
     // Auto-recenter da mesa ao segurar botao Meta do controle direito (ou 1o frame focado)
     bool recenterPending = false;
@@ -227,6 +233,9 @@ struct XrEngine::Impl {
     PFN_xrEnumerateColorSpacesFB pfnEnumColorSpaces = nullptr;
     PFN_xrSetColorSpaceFB pfnSetColorSpace = nullptr;
     PFN_xrThermalGetTemperatureTrendEXT pfnThermalGetTrend = nullptr;
+    PFN_xrCreateHandTrackerEXT pfnCreateHandTracker = nullptr;
+    PFN_xrDestroyHandTrackerEXT pfnDestroyHandTracker = nullptr;
+    PFN_xrLocateHandJointsEXT pfnLocateHandJoints = nullptr;
 
     bool InitEgl(XrCapabilities& caps);
     void ShutdownEgl();
@@ -234,6 +243,12 @@ struct XrEngine::Impl {
     void LoadExtensionFunctions(const XrCapabilities& caps);
     bool CreateSessionAndSpaces(const XrCapabilities& caps);
     bool CreateActions();
+    void CreateHandTrackers(XrCapabilities& caps);
+    void ResetGripVelocityState(int h);
+    void UpdateHandVelocity(int h, float dtSec,
+                            bool linValid, const Vec3& rawXrLinVel,
+                            bool angValid, const Vec3& rawXrAngVel,
+                            HandInput& hand);
     bool CreateSwapchains(float resolutionScale, const XrCapabilities& caps);
     void DestroySwapchains();
     void QuerySupportedRefreshRates(XrCapabilities& caps);
@@ -428,6 +443,7 @@ bool XrEngine::Impl::CreateInstanceAndSystem(android_app* androidApp, XrCapabili
     tryEnable(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME, caps.extPerfSettings);
     tryEnable(XR_FB_COLOR_SPACE_EXTENSION_NAME, caps.extColorSpace);
     tryEnable(XR_EXT_THERMAL_QUERY_EXTENSION_NAME, caps.extThermalQuery);
+    tryEnable(XR_EXT_HAND_TRACKING_EXTENSION_NAME, caps.extHandTracking);
 
     auto androidInfo = MakeXr<XrInstanceCreateInfoAndroidKHR>(XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR);
     androidInfo.applicationVM = androidApp->activity->vm;
@@ -451,6 +467,19 @@ bool XrEngine::Impl::CreateInstanceAndSystem(android_app* androidApp, XrCapabili
     sysInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     if (!CheckXr(instance, xrGetSystem(instance, &sysInfo, &systemId), "xrGetSystem")) {
         return false;
+    }
+
+    if (caps.extHandTracking) {
+        auto handProps = MakeXr<XrSystemHandTrackingPropertiesEXT>(XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT);
+        auto sysProps = MakeXr<XrSystemProperties>(XR_TYPE_SYSTEM_PROPERTIES);
+        sysProps.next = &handProps;
+        if (CheckXr(instance, xrGetSystemProperties(instance, systemId, &sysProps),
+                    "xrGetSystemProperties(handTracking)")) {
+            caps.extHandTracking = (handProps.supportsHandTracking == XR_TRUE);
+        } else {
+            caps.extHandTracking = false;
+        }
+        HPP_LOGI("OpenXR hand tracking system support: %d", caps.extHandTracking ? 1 : 0);
     }
 
     LoadExtensionFunctions(caps);
@@ -525,6 +554,114 @@ void XrEngine::Impl::LoadExtensionFunctions(const XrCapabilities& caps) {
     if (caps.extThermalQuery) {
         loadFn("xrThermalGetTemperatureTrendEXT", pfnThermalGetTrend);
     }
+    if (caps.extHandTracking) {
+        loadFn("xrCreateHandTrackerEXT", pfnCreateHandTracker);
+        loadFn("xrDestroyHandTrackerEXT", pfnDestroyHandTracker);
+        loadFn("xrLocateHandJointsEXT", pfnLocateHandJoints);
+    }
+}
+
+void XrEngine::Impl::CreateHandTrackers(XrCapabilities& caps) {
+    if (!caps.extHandTracking || session == XR_NULL_HANDLE ||
+        !pfnCreateHandTracker || !pfnDestroyHandTracker || !pfnLocateHandJoints) {
+        caps.extHandTracking = false;
+        return;
+    }
+
+    const std::array<XrHandEXT, 2> xrHands{XR_HAND_LEFT_EXT, XR_HAND_RIGHT_EXT};
+    bool anyCreated = false;
+    for (int h = 0; h < 2; ++h) {
+        auto createInfo = MakeXr<XrHandTrackerCreateInfoEXT>(XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT);
+        createInfo.hand = xrHands[h];
+        createInfo.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
+        if (CheckXr(instance, pfnCreateHandTracker(session, &createInfo, &handTrackers[h]),
+                    h == 0 ? "xrCreateHandTrackerEXT(left)" : "xrCreateHandTrackerEXT(right)")) {
+            anyCreated = true;
+        } else {
+            handTrackers[h] = XR_NULL_HANDLE;
+        }
+    }
+
+    if (!anyCreated) {
+        HPP_LOGW("OpenXR hand tracker creation failed for both hands, disabling hand tracking");
+        caps.extHandTracking = false;
+    } else {
+        HPP_LOGI("OpenXR hand trackers created (L=%d, R=%d)",
+                 handTrackers[0] != XR_NULL_HANDLE ? 1 : 0,
+                 handTrackers[1] != XR_NULL_HANDLE ? 1 : 0);
+    }
+}
+
+void XrEngine::Impl::ResetGripVelocityState(int h) {
+    prevGripValid[h] = false;
+    linearVelFilter[h].Reset();
+    angularVelFilter[h].Reset();
+}
+
+void XrEngine::Impl::UpdateHandVelocity(int h, float dtSec,
+                                        bool linValid, const Vec3& rawXrLinVel,
+                                        bool angValid, const Vec3& rawXrAngVel,
+                                        HandInput& hand) {
+    if (!prevGripValid[h]) {
+        linearVelFilter[h].Reset();
+        angularVelFilter[h].Reset();
+    }
+
+    if (linValid &&
+        std::isfinite(rawXrLinVel.x) && std::isfinite(rawXrLinVel.y) && std::isfinite(rawXrLinVel.z)) {
+        hand.linearVel = rawXrLinVel;
+        hand.velocityValid = true;
+    } else if (prevGripValid[h] && dtSec > 1e-4f) {
+        Vec3 rawLinVel = (hand.gripPos - prevGripPos[h]) / dtSec;
+        const float speed = Length(rawLinVel);
+        if (!std::isfinite(speed)) {
+            rawLinVel = {};
+        } else if (speed > kMaxFallbackSpeedMps) {
+            rawLinVel *= (kMaxFallbackSpeedMps / speed);
+        }
+        hand.linearVel = rawLinVel;
+        hand.velocityValid = true;
+    } else {
+        hand.linearVel = {};
+        hand.velocityValid = false;
+    }
+
+    if (hand.velocityValid) {
+        hand.linearVel = linearVelFilter[h].Filter(
+            hand.linearVel, dtSec, kVelMinCutoffHz, kVelBeta, kVelDerivCutoffHz);
+    }
+
+    bool hasAngularVel = false;
+    if (angValid &&
+        std::isfinite(rawXrAngVel.x) && std::isfinite(rawXrAngVel.y) && std::isfinite(rawXrAngVel.z)) {
+        hand.angularVel = rawXrAngVel;
+        hasAngularVel = true;
+    } else if (prevGripValid[h] && dtSec > 1e-4f) {
+        Quat dq = hand.gripRot * prevGripRot[h].Conjugate();
+        if (dq.w < 0.0f) {
+            dq = {-dq.x, -dq.y, -dq.z, -dq.w};
+        }
+        const float imagLen = std::sqrt(dq.x * dq.x + dq.y * dq.y + dq.z * dq.z);
+        if (imagLen > 1e-6f) {
+            const float angle = 2.0f * std::atan2(imagLen, dq.w);
+            const float factor = angle / (imagLen * dtSec);
+            hand.angularVel = {dq.x * factor, dq.y * factor, dq.z * factor};
+        } else {
+            hand.angularVel = {};
+        }
+        hasAngularVel = true;
+    } else {
+        hand.angularVel = {};
+    }
+
+    if (hasAngularVel) {
+        hand.angularVel = angularVelFilter[h].Filter(
+            hand.angularVel, dtSec, kVelMinCutoffHz, kVelBeta, kVelDerivCutoffHz);
+    }
+
+    prevGripPos[h] = hand.gripPos;
+    prevGripRot[h] = hand.gripRot;
+    prevGripValid[h] = true;
 }
 
 bool XrEngine::Impl::CreateSessionAndSpaces(const XrCapabilities& caps) {
@@ -917,6 +1054,8 @@ bool XrEngine::Initialize(android_app* app, const GameSettings& initialSettings)
         return false;
     }
 
+    impl_->CreateHandTrackers(caps_);
+
     impl_->QuerySupportedRefreshRates(caps_);
 
     if (!impl_->CreateSwapchains(initialSettings.resolutionScale, caps_)) {
@@ -946,6 +1085,12 @@ void XrEngine::Shutdown() {
     impl_->DestroySwapchains();
 
     for (int h = 0; h < 2; ++h) {
+        if (impl_->handTrackers[h] != XR_NULL_HANDLE) {
+            if (impl_->pfnDestroyHandTracker) {
+                impl_->pfnDestroyHandTracker(impl_->handTrackers[h]);
+            }
+            impl_->handTrackers[h] = XR_NULL_HANDLE;
+        }
         if (impl_->gripSpaces[h] != XR_NULL_HANDLE) {
             xrDestroySpace(impl_->gripSpaces[h]);
             impl_->gripSpaces[h] = XR_NULL_HANDLE;
@@ -1227,128 +1372,191 @@ bool XrEngine::BeginFrame(FrameInput& outInput, FrameRenderTarget& outTarget,
         hand = HandInput{};
         const XrPath subPath = impl_->handSubactionPaths[h];
 
-        if (sessionFocused) {
-            hand.trigger = Clamp(getFloatAction(impl_->triggerAction, subPath), 0.0f, 1.0f);
-            hand.squeeze = Clamp(getFloatAction(impl_->squeezeAction, subPath), 0.0f, 1.0f);
-            hand.thumbstickY = Clamp(getFloatAction(impl_->thumbstickYAction, subPath), -1.0f, 1.0f);
+        // Locate Touch controller grip pose + velocity first (controller has priority over bare-hand tracking)
+        auto gripVel = MakeXr<XrSpaceVelocity>(XR_TYPE_SPACE_VELOCITY);
+        auto gripLoc = MakeXr<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
+        gripLoc.next = &gripVel;
+        const bool controllerTracked =
+            XR_SUCCEEDED(xrLocateSpace(impl_->gripSpaces[h], impl_->stageSpace,
+                                       impl_->frameState.predictedDisplayTime, &gripLoc)) &&
+            (gripLoc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
+            (gripLoc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0;
 
-            // Histerese no gatilho (liga >= 0.65f, desliga <= 0.45f) para evitar cliques duplos
-            bool trigDown = impl_->prevTriggerDown[h];
-            if (!trigDown && hand.trigger >= 0.65f) {
-                trigDown = true;
-            } else if (trigDown && hand.trigger <= 0.45f) {
-                trigDown = false;
+        if (controllerTracked) {
+            if (impl_->prevWasHandTracked[h]) {
+                impl_->ResetGripVelocityState(h);
+                impl_->prevHandPinchDown[h] = false;
+                impl_->prevHandMiddlePinchDown[h] = false;
+                impl_->prevWasHandTracked[h] = false;
             }
-            hand.triggerJustPressed = trigDown && !impl_->prevTriggerDown[h];
-            hand.triggerJustReleased = !trigDown && impl_->prevTriggerDown[h];
-            impl_->prevTriggerDown[h] = trigDown;
 
-            const bool primDown = getBoolAction(impl_->primaryBtnAction, subPath);
-            hand.primaryBtnJustPressed = primDown && !impl_->prevPrimaryDown[h];
-            impl_->prevPrimaryDown[h] = primDown;
+            if (sessionFocused) {
+                hand.trigger = Clamp(getFloatAction(impl_->triggerAction, subPath), 0.0f, 1.0f);
+                hand.squeeze = Clamp(getFloatAction(impl_->squeezeAction, subPath), 0.0f, 1.0f);
+                hand.thumbstickY = Clamp(getFloatAction(impl_->thumbstickYAction, subPath), -1.0f, 1.0f);
 
-            const bool secDown = getBoolAction(impl_->secondaryBtnAction, subPath);
-            hand.secondaryBtnJustPressed = secDown && !impl_->prevSecondaryDown[h];
-            impl_->prevSecondaryDown[h] = secDown;
+                // Histerese no gatilho (liga >= 0.65f, desliga <= 0.45f) para evitar cliques duplos
+                bool trigDown = impl_->prevTriggerDown[h];
+                if (!trigDown && hand.trigger >= 0.65f) {
+                    trigDown = true;
+                } else if (trigDown && hand.trigger <= 0.45f) {
+                    trigDown = false;
+                }
+                hand.triggerJustPressed = trigDown && !impl_->prevTriggerDown[h];
+                hand.triggerJustReleased = !trigDown && impl_->prevTriggerDown[h];
+                impl_->prevTriggerDown[h] = trigDown;
 
-            hand.menuJustPressed = (h == 0) ? menuJustPressed : false;
+                const bool primDown = getBoolAction(impl_->primaryBtnAction, subPath);
+                hand.primaryBtnJustPressed = primDown && !impl_->prevPrimaryDown[h];
+                impl_->prevPrimaryDown[h] = primDown;
+
+                const bool secDown = getBoolAction(impl_->secondaryBtnAction, subPath);
+                hand.secondaryBtnJustPressed = secDown && !impl_->prevSecondaryDown[h];
+                impl_->prevSecondaryDown[h] = secDown;
+
+                hand.menuJustPressed = (h == 0) ? menuJustPressed : false;
+            } else {
+                impl_->prevTriggerDown[h] = false;
+                impl_->prevPrimaryDown[h] = false;
+                impl_->prevSecondaryDown[h] = false;
+            }
+
+            hand.tracked = true;
+            hand.isHandTracked = false;
+            hand.gripPos = ToVec3(gripLoc.pose.position);
+            hand.gripRot = ToQuat(gripLoc.pose.orientation);
+
+            impl_->UpdateHandVelocity(
+                h, dtSec,
+                (gripVel.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT) != 0,
+                ToVec3(gripVel.linearVelocity),
+                (gripVel.velocityFlags & XR_SPACE_VELOCITY_ANGULAR_VALID_BIT) != 0,
+                ToVec3(gripVel.angularVelocity),
+                hand);
+
+            // Aim pose (fallback to grip pose if aim invalid)
+            auto aimLoc = MakeXr<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
+            if (XR_SUCCEEDED(xrLocateSpace(impl_->aimSpaces[h], impl_->stageSpace,
+                                           impl_->frameState.predictedDisplayTime, &aimLoc)) &&
+                (aimLoc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
+                (aimLoc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
+                hand.aimPos = ToVec3(aimLoc.pose.position);
+                hand.aimRot = ToQuat(aimLoc.pose.orientation);
+            } else {
+                hand.aimPos = hand.gripPos;
+                hand.aimRot = hand.gripRot;
+            }
         } else {
             impl_->prevTriggerDown[h] = false;
             impl_->prevPrimaryDown[h] = false;
             impl_->prevSecondaryDown[h] = false;
-        }
 
-        // Grip pose + velocity
-        auto gripVel = MakeXr<XrSpaceVelocity>(XR_TYPE_SPACE_VELOCITY);
-        auto gripLoc = MakeXr<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
-        gripLoc.next = &gripVel;
-        if (XR_SUCCEEDED(xrLocateSpace(impl_->gripSpaces[h], impl_->stageSpace,
-                                       impl_->frameState.predictedDisplayTime, &gripLoc)) &&
-            (gripLoc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
-            (gripLoc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
-            hand.tracked = true;
-            hand.gripPos = ToVec3(gripLoc.pose.position);
-            hand.gripRot = ToQuat(gripLoc.pose.orientation);
+            // Bare-hand tracking fallback via XR_EXT_hand_tracking when Touch controller is not tracked
+            bool handPoseOk = false;
+            if (!hand.tracked && impl_->handTrackers[h] != XR_NULL_HANDLE && impl_->pfnLocateHandJoints != nullptr) {
+                auto htLocateInfo = MakeXr<XrHandJointsLocateInfoEXT>(XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT);
+                htLocateInfo.baseSpace = impl_->stageSpace;
+                htLocateInfo.time = impl_->frameState.predictedDisplayTime;
 
-            if (!impl_->prevGripValid[h]) {
-                impl_->linearVelFilter[h].Reset();
-                impl_->angularVelFilter[h].Reset();
-            }
+                std::array<XrHandJointLocationEXT, XR_HAND_JOINT_COUNT_EXT> jointLocs{};
+                std::array<XrHandJointVelocityEXT, XR_HAND_JOINT_COUNT_EXT> jointVels{};
 
-            const bool linValid = (gripVel.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT) != 0;
-            const bool angValid = (gripVel.velocityFlags & XR_SPACE_VELOCITY_ANGULAR_VALID_BIT) != 0;
+                auto velocities = MakeXr<XrHandJointVelocitiesEXT>(XR_TYPE_HAND_JOINT_VELOCITIES_EXT);
+                velocities.jointCount = XR_HAND_JOINT_COUNT_EXT;
+                velocities.jointVelocities = jointVels.data();
 
-            if (linValid) {
-                hand.linearVel = ToVec3(gripVel.linearVelocity);
-                hand.velocityValid = true;
-            } else if (impl_->prevGripValid[h] && dtSec > 1e-4f) {
-                Vec3 rawLinVel = (hand.gripPos - impl_->prevGripPos[h]) / dtSec;
-                const float speed = Length(rawLinVel);
-                if (!std::isfinite(speed)) {
-                    rawLinVel = {};
-                } else if (speed > Impl::kMaxFallbackSpeedMps) {
-                    rawLinVel *= (Impl::kMaxFallbackSpeedMps / speed);
+                auto locations = MakeXr<XrHandJointLocationsEXT>(XR_TYPE_HAND_JOINT_LOCATIONS_EXT);
+                locations.next = &velocities;
+                locations.jointCount = XR_HAND_JOINT_COUNT_EXT;
+                locations.jointLocations = jointLocs.data();
+
+                if (XR_SUCCEEDED(impl_->pfnLocateHandJoints(impl_->handTrackers[h], &htLocateInfo, &locations)) &&
+                    locations.isActive == XR_TRUE) {
+                    const XrHandJointLocationEXT& palm = jointLocs[XR_HAND_JOINT_PALM_EXT];
+                    if ((palm.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
+                        (palm.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
+                        handPoseOk = true;
+                        if (!impl_->prevWasHandTracked[h]) {
+                            impl_->ResetGripVelocityState(h);
+                            impl_->prevHandPinchDown[h] = false;
+                            impl_->prevHandMiddlePinchDown[h] = false;
+                            impl_->prevWasHandTracked[h] = true;
+                        }
+
+                        hand.tracked = true;
+                        hand.isHandTracked = true;
+                        hand.gripPos = ToVec3(palm.pose.position);
+                        hand.gripRot = ToQuat(palm.pose.orientation);
+                        hand.aimPos = hand.gripPos;
+                        hand.aimRot = hand.gripRot;
+
+                        const XrHandJointVelocityEXT& palmVel = jointVels[XR_HAND_JOINT_PALM_EXT];
+                        impl_->UpdateHandVelocity(
+                            h, dtSec,
+                            (palmVel.velocityFlags & XR_SPACE_VELOCITY_LINEAR_VALID_BIT) != 0,
+                            ToVec3(palmVel.linearVelocity),
+                            (palmVel.velocityFlags & XR_SPACE_VELOCITY_ANGULAR_VALID_BIT) != 0,
+                            ToVec3(palmVel.angularVelocity),
+                            hand);
+
+                        if (sessionFocused) {
+                            const XrHandJointLocationEXT& thumbTip = jointLocs[XR_HAND_JOINT_THUMB_TIP_EXT];
+                            const XrHandJointLocationEXT& indexTip = jointLocs[XR_HAND_JOINT_INDEX_TIP_EXT];
+                            const XrHandJointLocationEXT& middleTip = jointLocs[XR_HAND_JOINT_MIDDLE_TIP_EXT];
+
+                            const bool thumbValid = (thumbTip.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
+                            const bool indexValid = (indexTip.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
+
+                            if (thumbValid && indexValid) {
+                                const float pinchDist = Length(
+                                    ToVec3(thumbTip.pose.position) - ToVec3(indexTip.pose.position));
+                                bool pinchDown = impl_->prevHandPinchDown[h];
+                                if (!pinchDown && pinchDist <= 0.024f) {
+                                    pinchDown = true;
+                                } else if (pinchDown && pinchDist >= 0.036f) {
+                                    pinchDown = false;
+                                }
+                                hand.trigger = pinchDown
+                                    ? 1.0f
+                                    : Clamp((0.036f - pinchDist) / (0.036f - 0.024f), 0.0f, 1.0f);
+                                hand.triggerJustPressed = pinchDown && !impl_->prevHandPinchDown[h];
+                                hand.triggerJustReleased = !pinchDown && impl_->prevHandPinchDown[h];
+                                impl_->prevHandPinchDown[h] = pinchDown;
+                            } else {
+                                impl_->prevHandPinchDown[h] = false;
+                            }
+
+                            const bool middleValid = (middleTip.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
+                            if (h == 0 && thumbValid && middleValid) {
+                                const float midPinchDist = Length(
+                                    ToVec3(thumbTip.pose.position) - ToVec3(middleTip.pose.position));
+                                bool midDown = impl_->prevHandMiddlePinchDown[h];
+                                if (!midDown && midPinchDist <= 0.024f) {
+                                    midDown = true;
+                                } else if (midDown && midPinchDist >= 0.036f) {
+                                    midDown = false;
+                                }
+                                hand.secondaryBtnJustPressed = midDown && !impl_->prevHandMiddlePinchDown[h];
+                                impl_->prevHandMiddlePinchDown[h] = midDown;
+                            } else {
+                                impl_->prevHandMiddlePinchDown[h] = false;
+                            }
+                        } else {
+                            impl_->prevHandPinchDown[h] = false;
+                            impl_->prevHandMiddlePinchDown[h] = false;
+                        }
+                    }
                 }
-                hand.linearVel = rawLinVel;
-                hand.velocityValid = true;
-            } else {
-                hand.linearVel = {};
-                hand.velocityValid = false;
             }
 
-            if (hand.velocityValid) {
-                hand.linearVel = impl_->linearVelFilter[h].Filter(
-                    hand.linearVel, dtSec, Impl::kVelMinCutoffHz, Impl::kVelBeta, Impl::kVelDerivCutoffHz);
+            if (!handPoseOk) {
+                hand.tracked = false;
+                hand.isHandTracked = false;
+                impl_->prevWasHandTracked[h] = false;
+                impl_->ResetGripVelocityState(h);
+                impl_->prevHandPinchDown[h] = false;
+                impl_->prevHandMiddlePinchDown[h] = false;
             }
-
-            bool hasAngularVel = false;
-            if (angValid) {
-                hand.angularVel = ToVec3(gripVel.angularVelocity);
-                hasAngularVel = true;
-            } else if (impl_->prevGripValid[h] && dtSec > 1e-4f) {
-                Quat dq = hand.gripRot * impl_->prevGripRot[h].Conjugate();
-                if (dq.w < 0.0f) {
-                    dq = {-dq.x, -dq.y, -dq.z, -dq.w};
-                }
-                const float imagLen = std::sqrt(dq.x * dq.x + dq.y * dq.y + dq.z * dq.z);
-                if (imagLen > 1e-6f) {
-                    const float angle = 2.0f * std::atan2(imagLen, dq.w);
-                    const float factor = angle / (imagLen * dtSec);
-                    hand.angularVel = {dq.x * factor, dq.y * factor, dq.z * factor};
-                } else {
-                    hand.angularVel = {};
-                }
-                hasAngularVel = true;
-            } else {
-                hand.angularVel = {};
-            }
-
-            if (hasAngularVel) {
-                hand.angularVel = impl_->angularVelFilter[h].Filter(
-                    hand.angularVel, dtSec, Impl::kVelMinCutoffHz, Impl::kVelBeta, Impl::kVelDerivCutoffHz);
-            }
-
-            impl_->prevGripPos[h] = hand.gripPos;
-            impl_->prevGripRot[h] = hand.gripRot;
-            impl_->prevGripValid[h] = true;
-        } else {
-            hand.tracked = false;
-            impl_->prevGripValid[h] = false;
-            impl_->linearVelFilter[h].Reset();
-            impl_->angularVelFilter[h].Reset();
-        }
-
-        // Aim pose (fallback to grip pose if aim invalid)
-        auto aimLoc = MakeXr<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
-        if (XR_SUCCEEDED(xrLocateSpace(impl_->aimSpaces[h], impl_->stageSpace,
-                                       impl_->frameState.predictedDisplayTime, &aimLoc)) &&
-            (aimLoc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
-            (aimLoc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
-            hand.aimPos = ToVec3(aimLoc.pose.position);
-            hand.aimRot = ToQuat(aimLoc.pose.orientation);
-        } else {
-            hand.aimPos = hand.gripPos;
-            hand.aimRot = hand.gripRot;
         }
     }
 

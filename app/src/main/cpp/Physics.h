@@ -21,7 +21,9 @@ public:
         const PaddleState& playerPrev, const PaddleState& playerCurr,
         const PaddleState& aiPrev, const PaddleState& aiCurr,
         float frameDtSec,
-        const GameSettings& settings);
+        const GameSettings& settings,
+        const PaddleState* player2Prev = nullptr,
+        const PaddleState* player2Curr = nullptr);
 
     // Predicao futura usada pelo solver da IA (nao altera o estado real)
     static bool PredictBallAtPlaneZ(
@@ -38,6 +40,7 @@ public:
 private:
     float accumulator_ = 0.0f;
     float playerHitCooldown_ = 0.0f;
+    float player2HitCooldown_ = 0.0f;
     float aiHitCooldown_ = 0.0f;
     float netHitCooldown_ = 0.0f;
 

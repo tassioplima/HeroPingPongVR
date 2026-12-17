@@ -35,6 +35,9 @@ private:
     BallState ball_{};
     PaddleState playerPaddlePrev_{};
     PaddleState playerPaddleCurr_{};
+    PaddleState playerOffhandPaddlePrev_{};
+    PaddleState playerOffhandPaddleCurr_{};
+    bool playerOffhandPaddleActive_ = false;
     PaddleState aiPaddlePrev_{};
     PaddleState aiPaddleCurr_{};
     MatchState match_{};
@@ -55,7 +58,7 @@ private:
 
     std::array<ImpactSpark, kMaxImpactSparks> sparks_{};
 
-    PaddleState ComputePlayerPaddleFromHand(const HandInput& hand, const GameSettings& s) const;
+    PaddleState ComputePlayerPaddleFromHand(const HandInput& hand, Hand whichHand, const GameSettings& s) const;
     void ProcessPhysicsEvents(
         const PhysicsStepResult& res,
         const Vec3& hmdPosTable,

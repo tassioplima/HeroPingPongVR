@@ -151,6 +151,10 @@ void ApplyKeyValue(const std::string& key, const std::string& val, GameSettings&
         s.gripStyle = static_cast<GripStyle>(std::clamp(i, 0, 255));
     } else if (key == "rubberType" && ParseIntStrict(val, i)) {
         s.rubberType = static_cast<RubberType>(std::clamp(i, 0, 255));
+    } else if (key == "dualPaddleMode" && ParseBoolStrict(val, b)) {
+        s.dualPaddleMode = b;
+    } else if (key == "handTrackingEnabled" && ParseBoolStrict(val, b)) {
+        s.handTrackingEnabled = b;
     } else if (key == "gripPitchOffsetDeg" && ParseFloatStrict(val, f)) {
         s.gripPitchOffsetDeg = f;
     } else if (key == "gripYawOffsetDeg" && ParseFloatStrict(val, f)) {
@@ -320,6 +324,8 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         "dominantHand=%u\n"
         "gripStyle=%u\n"
         "rubberType=%u\n"
+        "dualPaddleMode=%d\n"
+        "handTrackingEnabled=%d\n"
         "gripPitchOffsetDeg=%.2f\n"
         "gripYawOffsetDeg=%.2f\n"
         "gripRollOffsetDeg=%.2f\n"
@@ -352,6 +358,8 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         static_cast<unsigned>(s.dominantHand),
         static_cast<unsigned>(s.gripStyle),
         static_cast<unsigned>(s.rubberType),
+        s.dualPaddleMode ? 1 : 0,
+        s.handTrackingEnabled ? 1 : 0,
         static_cast<double>(s.gripPitchOffsetDeg),
         static_cast<double>(s.gripYawOffsetDeg),
         static_cast<double>(s.gripRollOffsetDeg),

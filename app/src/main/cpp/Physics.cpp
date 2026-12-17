@@ -237,6 +237,7 @@ void Physics::ResetBall(BallState& ball, const Vec3& pos, const Vec3& vel, const
 
     accumulator_ = 0.0f;
     playerHitCooldown_ = 0.0f;
+    player2HitCooldown_ = 0.0f;
     aiHitCooldown_ = 0.0f;
     netHitCooldown_ = 0.0f;
 }
@@ -495,7 +496,9 @@ PhysicsStepResult Physics::StepFrame(
     const PaddleState& playerPrev, const PaddleState& playerCurr,
     const PaddleState& aiPrev, const PaddleState& aiCurr,
     float frameDtSec,
-    const GameSettings& settings)
+    const GameSettings& settings,
+    const PaddleState* player2Prev,
+    const PaddleState* player2Curr)
 {
     PhysicsStepResult result{};
 
@@ -524,40 +527,39 @@ PhysicsStepResult Physics::StepFrame(
 
     const float tableHeight = Clamp(settings.tableHeight, 0.65f, 0.90f);
     const float spinMult = Clamp(settings.spinMultiplier, 0.7f, 1.3f);
+    const bool hasPlayer2 = (player2Prev != nullptr && player2Curr != nullptr);
 
     for (int32_t s = 0; s < steps; ++s) {
         playerHitCooldown_ = std::max(0.0f, playerHitCooldown_ - kPhysicsDt);
+        player2HitCooldown_ = std::max(0.0f, player2HitCooldown_ - kPhysicsDt);
         aiHitCooldown_ = std::max(0.0f, aiHitCooldown_ - kPhysicsDt);
         netHitCooldown_ = std::max(0.0f, netHitCooldown_ - kPhysicsDt);
 
         const float t0 = static_cast<float>(s) / static_cast<float>(steps);
         const float t1 = static_cast<float>(s + 1) / static_cast<float>(steps);
 
-        const PaddleState pSub0 = InterpolatePaddle(playerPrev, playerCurr, t0);
-        const PaddleState pSub1 = InterpolatePaddle(playerPrev, playerCurr, t1);
-        const PaddleState aSub0 = InterpolatePaddle(aiPrev, aiCurr, t0);
-        const PaddleState aSub1 = InterpolatePaddle(aiPrev, aiCurr, t1);
-
         const Vec3 prevBallPos = ball.pos;
         StepBallAerodynamics(ball, kPhysicsDt, settings);
 
-        if (playerHitCooldown_ <= 0.0f) {
+        auto checkPaddleHit = [&](float& cooldown,
+                                  const PaddleState& prev, const PaddleState& curr,
+                                  PhysicsEventType eventType) {
+            if (cooldown > 0.0f) return;
+            const PaddleState sub0 = InterpolatePaddle(prev, curr, t0);
+            const PaddleState sub1 = InterpolatePaddle(prev, curr, t1);
             PhysicsEvent ev{};
-            if (SweptBallVsPaddle(ball, pSub0, pSub1, kPhysicsDt, spinMult, ev)) {
-                ev.type = PhysicsEventType::PaddleHitPlayer;
-                playerHitCooldown_ = 0.08f;
+            if (SweptBallVsPaddle(ball, sub0, sub1, kPhysicsDt, spinMult, ev)) {
+                ev.type = eventType;
+                cooldown = 0.08f;
                 PushEvent(result, ev);
             }
-        }
+        };
 
-        if (aiHitCooldown_ <= 0.0f) {
-            PhysicsEvent ev{};
-            if (SweptBallVsPaddle(ball, aSub0, aSub1, kPhysicsDt, spinMult, ev)) {
-                ev.type = PhysicsEventType::PaddleHitAi;
-                aiHitCooldown_ = 0.08f;
-                PushEvent(result, ev);
-            }
+        checkPaddleHit(playerHitCooldown_, playerPrev, playerCurr, PhysicsEventType::PaddleHitPlayer);
+        if (hasPlayer2) {
+            checkPaddleHit(player2HitCooldown_, *player2Prev, *player2Curr, PhysicsEventType::PaddleHitPlayer);
         }
+        checkPaddleHit(aiHitCooldown_, aiPrev, aiCurr, PhysicsEventType::PaddleHitAi);
 
         {
             PhysicsEvent ev{};
