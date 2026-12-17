@@ -40,3 +40,28 @@ dist/
 # Compiled native test binaries
 tests/*.exe
 tests/test_core_suite
+tests/sim/*.exe
+/tmp/
+
+# Release signing config (read by app/build.gradle.kts) - never commit
+keystore.properties
+signing.properties
+
+# Raw media captures (scripts/capture_quest2_media.ps1) - large, may contain personal footage
+docs/media/raw/
+docs/media/screenshots/raw_*
+scripts/temp_*.py
+
+# Native symbols / sanitizer output
+*.so.dbg
+*.sym
+
+# Local agent / editor settings
+.claude/settings.local.json
+
+# Gravacoes do Quest e videos com overlay (scripts/overlay_recording.py)
+recordings/
+
+# Python cache
+__pycache__/
+*.pyc

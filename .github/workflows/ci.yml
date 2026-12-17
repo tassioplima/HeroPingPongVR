@@ -1,0 +1,146 @@
+name: CI - C++17 Core Tests & Security Gate
+
+# NOTE: this file must live in .github/workflows/ for GitHub Actions to run it.
+# (It previously lived in docs/ci.yml, where it never executed.)
+
+on:
+  push:
+    branches: [main, develop, "feature/**", "release/**", "hotfix/**"]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Platform-independent core sources linked into every host test binary.
+  CORE_SRCS: >-
+    app/src/main/cpp/Physics.cpp
+    app/src/main/cpp/AiOpponent.cpp
+    app/src/main/cpp/GameLogic.cpp
+    app/src/main/cpp/Settings.cpp
+    app/src/main/cpp/VrUi.cpp
+    app/src/main/cpp/Haptics.cpp
+    app/src/main/cpp/MatchEventLog.cpp
+
+jobs:
+  security-secrets-gate:
+    name: Security & Secrets Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check forbidden files are not tracked in Git
+        run: |
+          set -euo pipefail
+          forbidden=$(git ls-files | grep -E '(^|/)(local\.properties|keystore\.properties|signing\.properties|\.env(\..*)?|.*\.keystore|.*\.jks|.*\.p12|.*\.pfx|.*\.pem|.*\.key|.*\.apk|.*\.aab|tests/.*\.exe)$' || true)
+          if [ -n "$forbidden" ]; then
+            echo "::error::Forbidden local/secret/binary files tracked in Git:"
+            echo "$forbidden"
+            exit 1
+          fi
+          echo "OK: No forbidden files tracked in Git."
+
+      - name: Scan tracked files for secrets, tokens, passwords and real MACs
+        run: |
+          set -euo pipefail
+          # Scan all tracked files except this CI gate definition itself (it contains the patterns).
+          mapfile -t files < <(git ls-files -- ':!:.github/workflows/ci.yml')
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No files to scan."
+            exit 0
+          fi
+
+          # 1. Tokens, private keys, hardcoded passwords/secrets
+          if printf '%s\0' "${files[@]}" | xargs -0 grep -nEI \
+            '(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----|((password|passwd|secret|api_key|apikey|token)[[:space:]]*[:=][[:space:]]*["'\''][^"'\''$]{4,}))' \
+            | grep -vE 'example|placeholder|dummy'; then
+            echo "::error::Potential secret/token/password detected in tracked files."
+            exit 1
+          fi
+
+          # 2. Real MAC addresses (excluding example/zero MACs)
+          if printf '%s\0' "${files[@]}" | xargs -0 grep -nEI '([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}' \
+            | grep -viE '(aa:bb:cc|00:00:00:00:00:00|ff:ff:ff:ff:ff:ff)'; then
+            echo "::error::Potential real MAC address detected in tracked files."
+            exit 1
+          fi
+
+          # 3. Hardcoded personal Windows profile paths / device serials (privacy, warning only)
+          if printf '%s\0' "${files[@]}" | xargs -0 grep -nEI '[A-Za-z]:\\+Users\\+[A-Za-z0-9._-]+' \
+            | grep -vE '<user>|\$env:|%USERPROFILE%'; then
+            echo "::warning::Hardcoded user profile path found in tracked files (use relative paths / env vars)."
+          fi
+
+          echo "OK: Security & secrets scan passed with 0 blocking findings."
+
+  cpp-core-tests:
+    name: C++17 Core QA Suite (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    needs: security-secrets-gate
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: release-werror
+            cxxflags: "-O2"
+            ldflags: ""
+          - variant: asan-ubsan
+            cxxflags: "-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
+            ldflags: "-fsanitize=address,undefined"
+    env:
+      ASAN_OPTIONS: "detect_leaks=1:abort_on_error=1:strict_string_checks=1"
+      UBSAN_OPTIONS: "print_stacktrace=1:halt_on_error=1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check compiler version
+        run: g++ --version
+
+      - name: Build C++17 test suite (-Wall -Wextra -Werror)
+        run: |
+          set -euo pipefail
+          mkdir -p build-tests
+          # shellcheck disable=SC2086
+          g++ -std=c++17 ${{ matrix.cxxflags }} -Wall -Wextra -Werror \
+            -Iapp/src/main/cpp \
+            tests/test_core_suite.cpp $CORE_SRCS \
+            ${{ matrix.ldflags }} \
+            -o build-tests/test_core_suite
+
+      - name: Run C++17 core test suite
+        run: ./build-tests/test_core_suite
+
+      - name: Build & run simulation tests (tests/sim/*.cpp, one binary each)
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          sims=(tests/sim/*.cpp)
+          if [ "${#sims[@]}" -eq 0 ]; then
+            echo "No tests/sim/*.cpp found - skipping simulation tests."
+            exit 0
+          fi
+          mkdir -p build-tests/sim
+          for src in "${sims[@]}"; do
+            name=$(basename "$src" .cpp)
+            echo "::group::sim: $name"
+            # shellcheck disable=SC2086
+            g++ -std=c++17 ${{ matrix.cxxflags }} -Wall -Wextra -Werror \
+              -Iapp/src/main/cpp \
+              "$src" $CORE_SRCS \
+              ${{ matrix.ldflags }} \
+              -o "build-tests/sim/$name"
+            "./build-tests/sim/$name"
+            echo "::endgroup::"
+          done

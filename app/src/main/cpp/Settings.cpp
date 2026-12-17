@@ -149,6 +149,10 @@ void ApplyKeyValue(const std::string& key, const std::string& val, GameSettings&
         s.slowMoMode = static_cast<uint8_t>(std::clamp(i, 0, 255));
     } else if (key == "autoHighlightReplay" && ParseBoolStrict(val, b)) {
         s.autoHighlightReplay = b;
+    } else if (key == "showShotHud" && ParseBoolStrict(val, b)) {
+        s.showShotHud = b;
+    } else if (key == "infiniteHero" && ParseBoolStrict(val, b)) {
+        s.infiniteHero = b;
     } else if (key == "oneControllerMode" && ParseBoolStrict(val, b)) {
         s.oneControllerMode = b;
     } else if (key == "dominantHand" && ParseIntStrict(val, i)) {
@@ -343,6 +347,8 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         "ballSpeedScale=%.2f\n"
         "slowMoMode=%u\n"
         "autoHighlightReplay=%d\n"
+        "showShotHud=%d\n"
+        "infiniteHero=%d\n"
         "oneControllerMode=%d\n"
         "dominantHand=%u\n"
         "gripStyle=%u\n"
@@ -384,6 +390,8 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         static_cast<double>(s.ballSpeedScale),
         static_cast<unsigned>(s.slowMoMode),
         s.autoHighlightReplay ? 1 : 0,
+        s.showShotHud ? 1 : 0,
+        s.infiniteHero ? 1 : 0,
         s.oneControllerMode ? 1 : 0,
         static_cast<unsigned>(s.dominantHand),
         static_cast<unsigned>(s.gripStyle),

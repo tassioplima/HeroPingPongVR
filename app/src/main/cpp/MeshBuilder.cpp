@@ -1045,257 +1045,73 @@ OpponentPalette GetPalette(OpponentId id) {
     }
 }
 
-void AppendGlassesRim(MeshData& dst, const Vec3& center, float radius, int seg,
-                      const Vec4& color, float jointIdx) {
-    for (int i = 0; i < seg; ++i) {
-        const float a0 = (2.0f * kPi * static_cast<float>(i)) / static_cast<float>(seg);
-        const float a1 = (2.0f * kPi * static_cast<float>(i + 1)) / static_cast<float>(seg);
-        const float am = 0.5f * (a0 + a1);
-        const float segLen = radius * std::sin(kPi / static_cast<float>(seg));
-        const Vec3 p{
-            center.x + std::cos(am) * radius,
-            center.y + std::sin(am) * radius,
-            center.z
-        };
-        AppendBoxPart(dst, p, {0.0032f, segLen * 1.15f, 0.003f}, color, jointIdx,
-                      Quat::FromEulerYXZ(0.0f, 0.0f, am));
+} // namespace
+
+// Cor solida unica por oponente (manequim SUPERHOT sem rosto). Paleta de alto contraste,
+// legivel tanto no ginasio de madeira ensolarado quanto na galeria branca SUPERHOT, com
+// luminancias distintas para leitura com daltonismo (azul/laranja/carmesim/esmeralda).
+static Vec4 GetMannequinColor(OpponentId id) {
+    switch (id) {
+    case OpponentId::Smile:  return {0.184f, 0.561f, 0.847f, 1.0f}; // #2F8FD8 azul-gelo
+    case OpponentId::Peco:   return {0.941f, 0.490f, 0.102f, 1.0f}; // #F07D1A laranja quente
+    case OpponentId::Dragon: return {0.784f, 0.063f, 0.180f, 1.0f}; // #C8102E carmesim
+    case OpponentId::Kong:
+    default:                 return {0.063f, 0.725f, 0.506f, 1.0f}; // #10B981 esmeralda
     }
 }
 
-} // namespace
-
 MeshData CreateOpponentBody(OpponentId id) {
+    // Manequim humanoide SUPERHOT: silhueta limpa e lisa (levemente facetada), SEM rosto,
+    // olhos, cabelo, gola, emblemas ou detalhes de traje. Distincao apenas pela cor solida.
+    // Indices de juntas mantidos (0 pelve, 1 cintura, 2 torax, 3 pescoco/cabeca,
+    // 5/6 braco esq., 7/8 braco dir., 10/11 pernas) para o skinning de BuildOpponentJointMats.
     MeshData m;
     const OpponentPalette p = GetPalette(id);
     const float sw = p.shoulderW;
+    const Vec4 col = GetMannequinColor(id);
+    const Quat noRot = Quat::Identity();
 
-    // ------------------------------------------------------------------------
-    // 0: Pelvis / Quadril & Barra inferior do uniforme (local origin = centro do quadril)
-    // ------------------------------------------------------------------------
-    if (id == OpponentId::Dragon) {
-        // Casaco Gakuran alongado cobrindo o quadril + abertura frontal
-        AppendBoxPart(m, {0.0f, 0.01f, 0.0f}, {0.142f, 0.095f, 0.098f}, p.jersey, 0.0f);
-        AppendBoxPart(m, {0.0f, -0.075f, 0.095f}, {0.140f, 0.010f, 0.006f}, p.trim, 0.0f);
-    } else if (id == OpponentId::Kong) {
-        // Barra evasê do Qipao / Tangzhuang com fendas laterais e acabamento ouro + jade
-        AppendBoxPart(m, {0.0f, -0.01f,  0.048f}, {0.150f, 0.095f, 0.048f}, p.jersey, 0.0f);
-        AppendBoxPart(m, {0.0f, -0.01f, -0.048f}, {0.150f, 0.095f, 0.048f}, p.jersey, 0.0f);
-        AppendBoxPart(m, {0.0f,  0.04f,  0.000f}, {0.144f, 0.042f, 0.096f}, p.jersey, 0.0f);
-        // Calca visivel nas fendas laterais
-        AppendBoxPart(m, {-0.132f, -0.03f, 0.0f}, {0.016f, 0.065f, 0.055f}, p.pants, 0.0f);
-        AppendBoxPart(m, { 0.132f, -0.03f, 0.0f}, {0.016f, 0.065f, 0.055f}, p.pants, 0.0f);
-        // Acabamento dourado + jade na barra inferior e fendas laterais
-        AppendBoxPart(m, {0.0f, -0.096f,  0.048f}, {0.152f, 0.012f, 0.050f}, p.trim, 0.0f);
-        AppendBoxPart(m, {0.0f, -0.096f, -0.048f}, {0.152f, 0.012f, 0.050f}, p.trim, 0.0f);
-        AppendBoxPart(m, {0.0f, -0.078f,  0.098f}, {0.150f, 0.010f, 0.005f}, p.accent, 0.0f);
-        AppendBoxPart(m, {-0.148f, -0.045f, 0.0f}, {0.006f, 0.055f, 0.010f}, p.accent, 0.0f);
-        AppendBoxPart(m, { 0.148f, -0.045f, 0.0f}, {0.006f, 0.055f, 0.010f}, p.accent, 0.0f);
-    } else {
-        AppendBoxPart(m, {0.0f, 0.0f, 0.0f}, {0.14f, 0.075f, 0.095f}, p.pants, 0.0f);
-        if (id == OpponentId::Smile) {
-            // Listras brancas laterais no quadril da calca tracksuit
-            AppendBoxPart(m, {-0.142f, 0.0f, 0.0f}, {0.006f, 0.072f, 0.016f}, p.trim, 0.0f);
-            AppendBoxPart(m, { 0.142f, 0.0f, 0.0f}, {0.006f, 0.072f, 0.016f}, p.trim, 0.0f);
-        }
-    }
-
-    // ------------------------------------------------------------------------
-    // 1: Cintura / Abdome (local origin = base da cintura)
-    // ------------------------------------------------------------------------
-    AppendBoxPart(m, {0.0f, 0.10f, 0.0f}, {0.136f, 0.11f, 0.092f}, p.jersey, 1.0f);
-    if (id == OpponentId::Smile) {
-        // Barra elastica & ziper branco central
-        AppendBoxPart(m, {0.0f, 0.005f, 0.0f}, {0.140f, 0.018f, 0.096f}, p.trim, 1.0f);
-        AppendBoxPart(m, {0.0f, 0.11f, 0.094f}, {0.008f, 0.10f, 0.004f}, p.trim, 1.0f);
-    } else if (id == OpponentId::Peco) {
-        // Barra carmesim do uniforme esportivo
-        AppendBoxPart(m, {0.0f, 0.008f, 0.0f}, {0.140f, 0.016f, 0.096f}, p.trim, 1.0f);
-    } else if (id == OpponentId::Dragon) {
-        // 5o botao dourado na linha da cintura do Gakuran + cinto sutil
-        AppendCylinderPart(m, {0.0f, 0.145f, 0.096f}, 0.011f, 0.010f, 8, p.trim, 1.0f,
-                           Quat::FromEulerYXZ(0.0f, kPi * 0.5f, 0.0f));
-        AppendCylinderPart(m, {0.0f, 0.075f, 0.096f}, 0.011f, 0.010f, 8, p.trim, 1.0f,
-                           Quat::FromEulerYXZ(0.0f, kPi * 0.5f, 0.0f));
-    } else if (id == OpponentId::Kong) {
-        // Faixa lateral do fecho chines descendo pelo lado direito do abdome
-        AppendBoxPart(m, {0.088f, 0.105f, 0.095f}, {0.008f, 0.105f, 0.006f}, p.trim, 1.0f);
-        AppendBoxPart(m, {0.088f, 0.14f,  0.098f}, {0.022f, 0.007f, 0.006f}, p.trim, 1.0f);
-        AppendBoxPart(m, {0.088f, 0.06f,  0.098f}, {0.022f, 0.007f, 0.006f}, p.trim, 1.0f);
-    }
-
-    // ------------------------------------------------------------------------
-    // 2: Torax / Ombros & Gola (local origin = base do peito)
-    // ------------------------------------------------------------------------
-    AppendBoxPart(m, {0.0f, 0.13f, 0.0f}, {sw, 0.145f, 0.108f}, p.jersey, 2.0f);
-
-    if (id == OpponentId::Smile) {
-        // Tracksuit Katase High: gola alta esportiva + V de camisa branca por baixo + listras nos ombros
-        AppendBoxPart(m, {0.0f, 0.258f, 0.0f}, {sw * 0.99f, 0.020f, 0.112f}, p.trim, 2.0f); // Faixa branca ombro
-        // Gola alta aberta na frente mostrando a camisa branca
-        AppendBoxPart(m, {-0.056f, 0.296f, 0.0f}, {0.024f, 0.036f, 0.072f}, p.jersey, 2.0f);
-        AppendBoxPart(m, { 0.056f, 0.296f, 0.0f}, {0.024f, 0.036f, 0.072f}, p.jersey, 2.0f);
-        AppendBoxPart(m, { 0.0f,   0.296f, -0.055f}, {0.076f, 0.036f, 0.020f}, p.jersey, 2.0f);
-        // Camisa branca por baixo no decote + linha branca do ziper
-        AppendBoxPart(m, {0.0f, 0.245f, 0.092f}, {0.042f, 0.045f, 0.022f}, p.trim, 2.0f);
-        AppendBoxPart(m, {0.0f, 0.115f, 0.111f}, {0.008f, 0.115f, 0.004f}, p.trim, 2.0f);
-    } else if (id == OpponentId::Peco) {
-        // Gakuran esportivo branco & carmesim: gola alta carmesim + faixas nos ombros (peito central livre p/ estrela dourada!)
-        AppendBoxPart(m, {0.0f, 0.262f, 0.0f}, {sw * 1.01f, 0.022f, 0.112f}, p.trim, 2.0f);
-        // Gola japonesa alta carmesim com borda dourada discreta
-        AppendBoxPart(m, {0.0f, 0.298f, 0.0f}, {0.074f, 0.034f, 0.072f}, p.trim, 2.0f);
-        AppendBoxPart(m, {0.0f, 0.326f, 0.0f}, {0.075f, 0.006f, 0.073f}, p.accent, 2.0f);
-        // Faixas laterais verticais discretas nas laterais do torax (fora da placa da estrela)
-        AppendBoxPart(m, {-sw + 0.015f, 0.13f, 0.0f}, {0.016f, 0.135f, 0.110f}, p.trim, 2.0f);
-        AppendBoxPart(m, { sw - 0.015f, 0.13f, 0.0f}, {0.016f, 0.135f, 0.110f}, p.trim, 2.0f);
-    } else if (id == OpponentId::Dragon) {
-        // Kaio Academy Gakuran Preto & Ouro: gola alta estruturada + frisos dourados nos ombros + fileira de botoes
-        AppendBoxPart(m, {0.0f, 0.268f, 0.0f}, {sw * 1.02f, 0.018f, 0.112f}, p.trim, 2.0f); // Ombreiras/frisos dourados
-        // Gola alta estruturada preta com friso dourado superior e colarinho interno branco
-        AppendBoxPart(m, {0.0f, 0.298f, 0.0f}, {0.078f, 0.036f, 0.074f}, p.jersey, 2.0f);
-        AppendBoxPart(m, {0.0f, 0.328f, 0.0f}, {0.079f, 0.007f, 0.075f}, p.trim, 2.0f);
-        AppendBoxPart(m, {0.0f, 0.305f, 0.068f}, {0.022f, 0.024f, 0.012f}, p.accent, 2.0f); // Colarinho branco
-        // Carcela central + 3 botoes dourados no peito (completando 5 com os 2 do abdome!)
-        AppendBoxPart(m, {0.0f, 0.145f, 0.111f}, {0.014f, 0.130f, 0.004f}, {0.05f, 0.06f, 0.08f, 1.0f}, 2.0f);
-        for (float by : {0.245f, 0.165f, 0.085f}) {
-            AppendCylinderPart(m, {0.0f, by, 0.115f}, 0.012f, 0.010f, 8, p.trim, 2.0f,
-                               Quat::FromEulerYXZ(0.0f, kPi * 0.5f, 0.0f));
-        }
-    } else {
-        // Kong: Qipao / Tangzhuang vermelho imperial com gola Mandarim alta dourada & fecho diagonal frog buttons
-        AppendBoxPart(m, {0.0f, 0.296f, 0.0f}, {0.076f, 0.034f, 0.072f}, p.trim, 2.0f);   // Gola Mandarim dourada
-        AppendBoxPart(m, {0.0f, 0.296f, 0.0f}, {0.078f, 0.018f, 0.074f}, p.jersey, 2.0f); // Faixa vermelha central na gola
-        AppendBoxPart(m, {0.0f, 0.324f, 0.0f}, {0.077f, 0.007f, 0.073f}, p.trim, 2.0f);   // Topo dourado
-        // Friso jade nos ombros
-        AppendBoxPart(m, {0.0f, 0.264f, 0.0f}, {sw * 0.98f, 0.012f, 0.112f}, p.accent, 2.0f);
-        // Fecho diagonal tradicional chines cruzando do centro da gola para o lado direito do peito
-        AppendBoxPart(m, {0.044f, 0.175f, 0.111f}, {0.009f, 0.105f, 0.005f}, p.trim, 2.0f,
-                      Quat::FromEulerYXZ(0.0f, 0.0f, 0.62f));
-        // 4 Frog buttons dourados cruzando o peito na diagonal
-        for (int b = 0; b < 4; ++b) {
-            const float t = static_cast<float>(b) / 3.0f;
-            const float bx = 0.008f + t * 0.080f;
-            const float by = 0.255f - t * 0.155f;
-            AppendBoxPart(m, {bx, by, 0.115f}, {0.024f, 0.007f, 0.006f}, p.trim, 2.0f);
-            AppendBoxPart(m, {bx, by, 0.117f}, {0.008f, 0.008f, 0.005f}, p.accent, 2.0f);
-        }
-    }
-
-    // ------------------------------------------------------------------------
-    // 3: Pescoco & Cabeca (local origin = base do pescoco)
-    // ------------------------------------------------------------------------
-    AppendCylinderPart(m, {0.0f, 0.035f, 0.0f}, 0.044f, 0.075f, 8, p.skin, 3.0f);
-    // Cabeca estilizada levemente facetada (Yuasa)
-    AppendBoxPart(m, {0.0f, 0.165f, 0.01f}, {0.088f, 0.105f, 0.096f}, p.skin, 3.0f);
-    // Queixo angular
-    AppendBoxPart(m, {0.0f, 0.078f, 0.022f}, {0.056f, 0.032f, 0.068f}, p.skin, 3.0f);
-    if (id == OpponentId::Smile) {
-        // Armacao fina dos oculos redondos + hastes laterais
-        const Vec4 frameDark{0.10f, 0.12f, 0.16f, 1.0f};
-        AppendGlassesRim(m, {-0.037f, 0.180f, 0.107f}, 0.0255f, 12, frameDark, 3.0f);
-        AppendGlassesRim(m, { 0.037f, 0.180f, 0.107f}, 0.0255f, 12, frameDark, 3.0f);
-        AppendBoxPart(m, {-0.089f, 0.182f, 0.065f}, {0.003f, 0.004f, 0.045f}, frameDark, 3.0f);
-        AppendBoxPart(m, { 0.089f, 0.182f, 0.065f}, {0.003f, 0.004f, 0.045f}, frameDark, 3.0f);
-    }
-
-    // ------------------------------------------------------------------------
-    // 4: Cabelo caracteristico por personagem (local origin = base do pescoco)
-    // ------------------------------------------------------------------------
-    if (id == OpponentId::Smile) {
-        // Cabelo baguncado escuro com mechas angulares (katase high vibe)
-        AppendBoxPart(m, {0.0f, 0.268f, -0.004f}, {0.098f, 0.038f, 0.108f}, p.hair, 4.0f);
-        AppendBoxPart(m, {0.0f, 0.182f, -0.080f}, {0.096f, 0.098f, 0.034f}, p.hair, 4.0f);
-        AppendBoxPart(m, {-0.085f, 0.205f, 0.01f}, {0.020f, 0.068f, 0.084f}, p.hair, 4.0f);
-        AppendBoxPart(m, { 0.085f, 0.205f, 0.01f}, {0.020f, 0.068f, 0.084f}, p.hair, 4.0f);
-        // Mechas frontais baguncadas / franja angular sobre a testa
-        AppendConePart(m, {-0.050f, 0.245f, 0.090f}, 0.026f, 0.078f, 5, p.hair, 4.0f,
-                       Quat::FromEulerYXZ(0.0f, 2.35f, 0.24f));
-        AppendConePart(m, { 0.005f, 0.248f, 0.094f}, 0.028f, 0.085f, 5, p.hair, 4.0f,
-                       Quat::FromEulerYXZ(0.0f, 2.40f, -0.14f));
-        AppendConePart(m, { 0.052f, 0.244f, 0.090f}, 0.024f, 0.072f, 5, p.hair, 4.0f,
-                       Quat::FromEulerYXZ(0.0f, 2.32f, -0.32f));
-        AppendConePart(m, {-0.035f, 0.278f, -0.045f}, 0.032f, 0.085f, 5, p.hair, 4.0f,
-                       Quat::FromEulerYXZ(0.0f, -0.55f, 0.35f));
-        AppendConePart(m, { 0.045f, 0.275f, -0.050f}, 0.030f, 0.080f, 5, p.hair, 4.0f,
-                       Quat::FromEulerYXZ(0.0f, -0.60f, -0.40f));
-    } else if (id == OpponentId::Peco) {
-        // Cabelo espetado assimetrico energico do Peco (base + 7 cones radiais)
-        AppendBoxPart(m, {0.0f, 0.258f, -0.01f}, {0.096f, 0.042f, 0.105f}, p.hair, 4.0f);
-        AppendConePart(m, { 0.00f, 0.27f,  0.02f}, 0.042f, 0.125f, 6, p.hair, 4.0f, Quat::FromEulerYXZ(0.0f,  0.18f, -0.10f));
-        AppendConePart(m, {-0.06f, 0.26f,  0.04f}, 0.038f, 0.115f, 6, p.hair, 4.0f, Quat::FromEulerYXZ(0.0f,  0.25f,  0.48f));
-        AppendConePart(m, { 0.06f, 0.26f,  0.03f}, 0.038f, 0.110f, 6, p.hair, 4.0f, Quat::FromEulerYXZ(0.0f,  0.20f, -0.52f));
-        AppendConePart(m, {-0.05f, 0.25f, -0.06f}, 0.040f, 0.115f, 6, p.hair, 4.0f, Quat::FromEulerYXZ(0.0f, -0.45f,  0.42f));
-        AppendConePart(m, { 0.05f, 0.25f, -0.06f}, 0.040f, 0.115f, 6, p.hair, 4.0f, Quat::FromEulerYXZ(0.0f, -0.42f, -0.44f));
-        AppendConePart(m, { 0.00f, 0.24f,  0.08f}, 0.030f, 0.085f, 5, p.hair, 4.0f, Quat::FromEulerYXZ(0.0f,  0.85f,  0.08f));
-        AppendConePart(m, { 0.00f, 0.23f, -0.09f}, 0.042f, 0.105f, 6, p.hair, 4.0f, Quat::FromEulerYXZ(0.0f, -0.80f,  0.0f));
-    } else if (id == OpponentId::Dragon) {
-        // Corte militar afiado e imponente (Kazama)
-        AppendBoxPart(m, {0.0f, 0.268f, -0.005f}, {0.092f, 0.036f, 0.102f}, p.hair, 4.0f);
-        AppendBoxPart(m, {0.0f, 0.195f, -0.082f}, {0.088f, 0.075f, 0.025f}, p.hair, 4.0f);
-    } else {
-        // Kong: cabelo curto partido lateral em bloco limpo
-        AppendBoxPart(m, {0.0f, 0.265f, 0.0f}, {0.096f, 0.040f, 0.105f}, p.hair, 4.0f);
-        AppendBoxPart(m, {-0.03f, 0.252f, 0.085f}, {0.065f, 0.024f, 0.028f}, p.hair, 4.0f);
-        AppendBoxPart(m, {0.0f, 0.185f, -0.078f}, {0.092f, 0.080f, 0.026f}, p.hair, 4.0f);
-    }
-
-    // ------------------------------------------------------------------------
-    // Bracos (5/6 Esquerdo, 7/8 Direito) com mangas longas e detalhes por traje
-    // ------------------------------------------------------------------------
-    auto appendSleeveArm = [&](float upperJoint, float foreJoint, float sideSign, float radiusBoost) {
-        const float uHalf = 0.046f + radiusBoost;
-        const float fHalf = 0.040f + radiusBoost;
-
-        // Braco superior (manga)
-        AppendBoxPart(m, {0.0f, -0.13f, 0.0f}, {uHalf, 0.14f, uHalf}, p.jersey, upperJoint);
-        // Antebraco com manga longa ate o punho (y = -0.205) + mao em pele
-        AppendBoxPart(m, {0.0f, -0.10f, 0.0f}, {fHalf, 0.105f, fHalf}, p.jersey, foreJoint);
-        AppendBoxPart(m, {0.0f, -0.242f, 0.0f}, {0.036f + radiusBoost, 0.038f, 0.026f}, p.skin, foreJoint);
-
-        if (id == OpponentId::Smile || id == OpponentId::Peco) {
-            // Listras esportivas nitidas ao longo da parte externa dos bracos + punhos
-            AppendBoxPart(m, {sideSign * (uHalf + 0.003f), -0.13f, 0.0f}, {0.005f, 0.136f, 0.014f}, p.trim, upperJoint);
-            AppendBoxPart(m, {sideSign * (fHalf + 0.003f), -0.10f, 0.0f}, {0.005f, 0.100f, 0.012f}, p.trim, foreJoint);
-            AppendBoxPart(m, {0.0f, -0.198f, 0.0f}, {fHalf + 0.003f, 0.012f, fHalf + 0.003f}, p.trim, foreJoint);
-        } else if (id == OpponentId::Dragon) {
-            // Punhos Gakuran com friso dourado
-            AppendBoxPart(m, {0.0f, -0.194f, 0.0f}, {fHalf + 0.004f, 0.010f, fHalf + 0.004f}, p.trim, foreJoint);
-            AppendBoxPart(m, {sideSign * (fHalf + 0.004f), -0.175f, -0.012f}, {0.004f, 0.008f, 0.008f}, p.trim, foreJoint);
-        } else {
-            // Kong: punhos virados dourado + jade da tunica chinesa
-            AppendBoxPart(m, {0.0f, -0.188f, 0.0f}, {fHalf + 0.005f, 0.018f, fHalf + 0.005f}, p.trim, foreJoint);
-            AppendBoxPart(m, {0.0f, -0.168f, 0.0f}, {fHalf + 0.005f, 0.007f, fHalf + 0.005f}, p.accent, foreJoint);
-        }
+    // Esfera unitaria low-poly (facetas sutis) reutilizada como elipsoide escalado
+    const MeshData unitSphere = CreateSphere(1.0f, 10, 7, col);
+    auto ellipsoid = [&](const Vec3& c, const Vec3& r, float joint) {
+        AppendTransformedMesh(m, unitSphere, c, noRot, r, joint);
+    };
+    auto limb = [&](const Vec3& c, float radius, float height, float joint) {
+        AppendCylinderPart(m, c, radius, height, 10, col, joint);
     };
 
-    appendSleeveArm(5.0f, 6.0f, -1.0f, 0.0f);
-    appendSleeveArm(7.0f, 8.0f,  1.0f, 0.002f);
+    // 0: Pelve
+    ellipsoid({0.0f, 0.0f, 0.0f}, {0.135f, 0.085f, 0.095f}, 0.0f);
+    // 1: Cintura / abdome
+    ellipsoid({0.0f, 0.10f, 0.0f}, {0.118f, 0.125f, 0.084f}, 1.0f);
+    // 2: Torax afunilado + ombros arredondados
+    ellipsoid({0.0f, 0.15f, 0.0f}, {sw * 0.96f, 0.165f, 0.106f}, 2.0f);
+    ellipsoid({-(sw + 0.020f), 0.235f, 0.0f}, {0.056f, 0.056f, 0.056f}, 2.0f);
+    ellipsoid({ (sw + 0.020f), 0.235f, 0.0f}, {0.056f, 0.056f, 0.056f}, 2.0f);
+    // 3: Pescoco + cabeca ovoide sem rosto
+    limb({0.0f, 0.035f, 0.0f}, 0.040f, 0.080f, 3.0f);
+    ellipsoid({0.0f, 0.170f, 0.010f}, {0.086f, 0.112f, 0.096f}, 3.0f);
 
-    // ------------------------------------------------------------------------
-    // Pernas (10 Esquerda, 11 Direita)
-    // ------------------------------------------------------------------------
-    auto appendLeg = [&](float legJoint, float sideSign) {
-        AppendBoxPart(m, {0.0f, -0.22f, 0.0f}, {0.068f, 0.22f, 0.068f}, p.pants, legJoint);
-        AppendBoxPart(m, {0.0f, -0.60f, 0.0f}, {0.056f, 0.20f, 0.056f}, p.pants, legJoint);
-        AppendBoxPart(m, {0.0f, -0.82f, 0.035f}, {0.060f, 0.040f, 0.105f}, p.shoes, legJoint);
-
-        if (id == OpponentId::Smile) {
-            // Listras brancas nas laterais da calca tracksuit
-            AppendBoxPart(m, {sideSign * 0.070f, -0.22f, 0.0f}, {0.005f, 0.215f, 0.016f}, p.trim, legJoint);
-            AppendBoxPart(m, {sideSign * 0.058f, -0.60f, 0.0f}, {0.005f, 0.195f, 0.014f}, p.trim, legJoint);
-            // Sola do tenis
-            AppendBoxPart(m, {0.0f, -0.854f, 0.035f}, {0.062f, 0.008f, 0.107f}, p.pants, legJoint);
-        } else if (id == OpponentId::Peco) {
-            // Detalhe branco no tenis do Peco
-            AppendBoxPart(m, {0.0f, -0.852f, 0.035f}, {0.062f, 0.010f, 0.107f}, p.jersey, legJoint);
-        } else if (id == OpponentId::Kong) {
-            // Faixa branca/jade tradicional nos tornozelos de artes marciais
-            AppendBoxPart(m, {0.0f, -0.76f, 0.0f}, {0.060f, 0.025f, 0.060f}, {0.95f, 0.96f, 0.97f, 1.0f}, legJoint);
-            AppendBoxPart(m, {0.0f, -0.73f, 0.0f}, {0.060f, 0.008f, 0.060f}, p.accent, legJoint);
-        }
+    // Bracos (5/6 esquerdo, 7/8 direito)
+    auto appendArm = [&](float upperJoint, float foreJoint) {
+        limb({0.0f, -0.13f, 0.0f}, 0.042f, 0.24f, upperJoint);
+        ellipsoid({0.0f, -0.255f, 0.0f}, {0.040f, 0.040f, 0.040f}, upperJoint); // Cotovelo
+        limb({0.0f, -0.10f, 0.0f}, 0.036f, 0.20f, foreJoint);
+        ellipsoid({0.0f, -0.235f, 0.0f}, {0.032f, 0.046f, 0.026f}, foreJoint); // Mao (luva lisa)
     };
+    appendArm(5.0f, 6.0f);
+    appendArm(7.0f, 8.0f);
 
-    appendLeg(10.0f, -1.0f);
-    appendLeg(11.0f,  1.0f);
+    // Pernas (10 esquerda, 11 direita)
+    auto appendLeg = [&](float legJoint) {
+        ellipsoid({0.0f, -0.02f, 0.0f}, {0.070f, 0.070f, 0.070f}, legJoint);   // Quadril
+        limb({0.0f, -0.22f, 0.0f}, 0.064f, 0.40f, legJoint);                   // Coxa
+        ellipsoid({0.0f, -0.42f, 0.0f}, {0.056f, 0.056f, 0.056f}, legJoint);   // Joelho
+        limb({0.0f, -0.62f, 0.0f}, 0.050f, 0.38f, legJoint);                   // Canela
+        ellipsoid({0.0f, -0.825f, 0.035f}, {0.055f, 0.036f, 0.100f}, legJoint); // Pe
+    };
+    appendLeg(10.0f);
+    appendLeg(11.0f);
 
     ComputeSmoothNormals(m);
     return m;
@@ -1523,6 +1339,96 @@ MeshData CreateVaseMesh() {
         { 0.68f, 0.30f, innerTint}  // Recesso interno da boca aberta
     };
     return CreateLatheMesh(kProfile, 5, 8, true, true);
+}
+
+MeshData CreateCanMesh() {
+    // Lata de refrigerante: aros metalicos em cima/embaixo, corpo pintado (cor via uBaseTint)
+    const Vec4 rim{0.78f, 0.80f, 0.84f, 1.0f};
+    const Vec4 body{1.00f, 1.00f, 1.00f, 1.0f};
+    const Vec4 band{0.88f, 0.88f, 0.92f, 1.0f};
+    const LatheRing kProfile[8] = {
+        {-1.00f, 0.80f, rim},
+        {-0.94f, 0.97f, rim},
+        {-0.86f, 1.00f, body},
+        {-0.10f, 1.00f, body},
+        { 0.10f, 1.00f, band},   // faixa clara do rotulo
+        { 0.84f, 1.00f, body},
+        { 0.93f, 0.92f, rim},
+        { 1.00f, 0.84f, rim}
+    };
+    return CreateLatheMesh(kProfile, 8, 12, true, true);
+}
+
+MeshData CreateBalloonMesh() {
+    // Balao de festa: gota arredondada com no (bico) embaixo
+    const Vec4 c{1.00f, 1.00f, 1.00f, 1.0f};
+    const Vec4 knot{0.80f, 0.80f, 0.80f, 1.0f};
+    const LatheRing kProfile[10] = {
+        {-1.00f, 0.10f, knot},
+        {-0.92f, 0.05f, knot},
+        {-0.84f, 0.16f, c},
+        {-0.62f, 0.58f, c},
+        {-0.30f, 0.88f, c},
+        { 0.08f, 1.00f, c},
+        { 0.45f, 0.94f, c},
+        { 0.74f, 0.74f, c},
+        { 0.93f, 0.40f, c},
+        { 1.00f, 0.02f, c}
+    };
+    return CreateLatheMesh(kProfile, 10, 14, true, true);
+}
+
+MeshData CreateWineGlassMesh() {
+    // Taca de cristal: pe, haste fina, bojo aberto com interior
+    const Vec4 g{1.00f, 1.00f, 1.00f, 1.0f};
+    const Vec4 inner{0.80f, 0.86f, 0.92f, 1.0f};
+    const LatheRing kProfile[10] = {
+        {-1.00f, 0.82f, g},
+        {-0.95f, 0.80f, g},
+        {-0.90f, 0.14f, g},
+        {-0.05f, 0.10f, g},
+        { 0.05f, 0.34f, g},
+        { 0.35f, 0.86f, g},
+        { 0.72f, 0.98f, g},
+        { 1.00f, 0.84f, g},
+        { 0.96f, 0.78f, inner},
+        { 0.50f, 0.52f, inner}
+    };
+    return CreateLatheMesh(kProfile, 10, 12, true, true);
+}
+
+MeshData CreateLightBulbMesh() {
+    // Lampada pendurada (rosca para cima): bulbo de vidro embaixo, soquete metalico em cima
+    const Vec4 glass{1.00f, 0.98f, 0.86f, 1.0f};
+    const Vec4 metal{0.50f, 0.50f, 0.54f, 1.0f};
+    const LatheRing kProfile[10] = {
+        {-1.00f, 0.05f, glass},
+        {-0.88f, 0.62f, glass},
+        {-0.55f, 0.98f, glass},
+        {-0.10f, 0.92f, glass},
+        { 0.28f, 0.50f, glass},
+        { 0.36f, 0.44f, metal},
+        { 0.55f, 0.46f, metal},
+        { 0.70f, 0.42f, metal},
+        { 0.86f, 0.44f, metal},
+        { 1.00f, 0.30f, metal}
+    };
+    return CreateLatheMesh(kProfile, 10, 12, true, true);
+}
+
+MeshData CreateWatermelonMesh() {
+    // Melancia: esfera com listras verde-escuro/verde-claro e cabinho
+    MeshData m = CreateSphere(1.0f, 18, 10, {1.0f, 1.0f, 1.0f, 1.0f});
+    for (auto& v : m.vertices) {
+        const float ang = std::atan2(v.pos.z, v.pos.x);
+        const float stripe = std::sin(ang * 7.0f + 0.6f * std::sin(v.pos.y * 4.0f));
+        const bool dark = stripe > 0.15f;
+        v.color = dark ? Vec4{0.08f, 0.36f, 0.12f, 1.0f} : Vec4{0.36f, 0.68f, 0.28f, 1.0f};
+        if (v.pos.y > 0.93f) {
+            v.color = {0.42f, 0.34f, 0.14f, 1.0f};
+        }
+    }
+    return m;
 }
 
 MeshData CreateGlassPaneMesh() {

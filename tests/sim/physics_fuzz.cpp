@@ -1,0 +1,712 @@
+// HeroPingPongVR - Standalone physics fuzz + AI balance + soft-lock simulation harness.
+// Build (from repo root):
+//   g++ -std=c++17 -O2 -Wall -Wextra -Werror -static -Iapp/src/main/cpp tests/sim/physics_fuzz.cpp
+//       app/src/main/cpp/{Physics,AiOpponent,GameLogic,Settings,VrUi,Haptics}.cpp -o /tmp/hpp/fuzz.exe
+// Exits non-zero on any invariant violation.
+#include "AiOpponent.h"
+#include "CoreTypes.h"
+#ifndef HPP_FUZZ_AI_ONLY
+#include "GameLogic.h"
+#endif
+#include "Physics.h"
+
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <cstdlib>
+
+using namespace hpp;
+
+namespace {
+
+int gFailures = 0;
+int gChecks = 0;
+
+#define CHECK(cond, ...)                                                   \
+    do {                                                                   \
+        ++gChecks;                                                         \
+        if (!(cond)) {                                                     \
+            if (gFailures < 40) {                                          \
+                std::fprintf(stderr, "[FAIL] %s:%d %s :: ", __FILE__, __LINE__, #cond); \
+                std::fprintf(stderr, __VA_ARGS__);                         \
+                std::fprintf(stderr, "\n");                                \
+            }                                                              \
+            ++gFailures;                                                   \
+        }                                                                  \
+    } while (0)
+
+struct Rng {
+    uint32_t s;
+    explicit Rng(uint32_t seed) : s(seed ? seed : 1u) {}
+    float U() {
+        s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+        return static_cast<float>(s & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
+    }
+    float R(float lo, float hi) { return lo + (hi - lo) * U(); }
+};
+
+bool Finite(const Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
+
+// Energia mecanica especifica (J/kg): translacao + potencial + rotacao (casca esferica)
+float SpecificEnergy(const BallState& b) {
+    const float rot = 0.5f * (kBallInertia / kBallMass) * LengthSq(b.spinRadPerSec);
+    return 0.5f * LengthSq(b.vel) + kGravity * b.pos.y + rot;
+}
+
+PaddleState FarPaddle(float z) {
+    PaddleState p{};
+    p.pos = {0.0f, -10.0f, z};
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// 1. Fuzz de tiros aleatorios: NaN, tunelamento na mesa/rede, energia, soft-lock
+// ---------------------------------------------------------------------------
+void FuzzShots(int count) {
+    Rng rng(0xC0FFEEu);
+    int eventFlood = 0, tableTunnel = 0, netTunnel = 0, energyGain = 0, nanCount = 0, stuck = 0;
+    float worstGain = 0.0f;
+
+    for (int i = 0; i < count; ++i) {
+        GameSettings s{};
+        s.tableHeight = kDefaultTableHeight;
+        const float h = s.tableHeight;
+        const float frameDt = (i % 3 == 0) ? 1.0f / 72.0f : ((i % 3 == 1) ? 1.0f / 90.0f : 1.0f / 120.0f);
+
+        const Vec3 start{rng.R(-0.7f, 0.7f), h + rng.R(0.03f, 0.7f), rng.R(0.9f, 1.7f)};
+        const Vec3 aim{rng.R(-0.9f, 0.9f), h + rng.R(-0.2f, 0.4f), rng.R(-1.5f, 0.3f)};
+        const float speed = rng.R(2.0f, 41.7f); // ate 150 km/h
+        const Vec3 vel = Normalized(aim - start, {0.0f, 0.0f, -1.0f}) * speed;
+        const Vec3 spin{rng.R(-1000.0f, 1000.0f), rng.R(-600.0f, 600.0f), rng.R(-300.0f, 300.0f)};
+
+        Physics phys;
+        BallState ball{};
+        phys.ResetBall(ball, start, vel, spin);
+        const PaddleState farP = FarPaddle(6.0f);
+        const PaddleState farA = FarPaddle(-6.0f);
+
+        bool floorHit = false;
+        float sinceNet = 10.0f;
+        int lastFrameEvents = 0;
+        for (int f = 0; f < static_cast<int>(12.0f / frameDt) && !floorHit; ++f) {
+            const BallState before = ball;
+            const PhysicsStepResult r = phys.StepFrame(ball, farP, farP, farA, farA, frameDt, s);
+            bool tableEv = false, netEv = false, other = false;
+            for (uint32_t e = 0; e < r.eventCount; ++e) {
+                const auto t = r.events[e].type;
+                if (t == PhysicsEventType::TableBouncePlayer || t == PhysicsEventType::TableBounceAi) tableEv = true;
+                else if (t == PhysicsEventType::NetHit || t == PhysicsEventType::NetPierce) netEv = true;
+                else if (t == PhysicsEventType::FloorHit) { floorHit = true; other = true; }
+                else other = true;
+            }
+            sinceNet = netEv ? 0.0f : sinceNet + frameDt;
+            lastFrameEvents = static_cast<int>(r.eventCount);
+
+            if (!Finite(ball.pos) || !Finite(ball.vel) || !Finite(ball.spinRadPerSec)) {
+                ++nanCount;
+                break;
+            }
+
+            // Tunelamento na mesa: o segmento do frame cruza o plano de contato dentro da mesa
+            // (margem interna de 1 cm), a bola termina abaixo do plano e nao houve quique.
+            const float contactY = h + kBallRadius;
+            if (!tableEv && before.pos.y > contactY + 1e-4f && ball.pos.y < contactY - 0.004f) {
+                const float t = (before.pos.y - contactY) / (before.pos.y - ball.pos.y);
+                const Vec3 c = Lerp(before.pos, ball.pos, t);
+                if (std::fabs(c.x) < kTableHalfWidth - 0.01f && std::fabs(c.z) < kTableHalfLength - 0.01f) {
+                    ++tableTunnel;
+                }
+            }
+
+            // Tunelamento na rede: cruza z=0 abaixo do topo da rede, acima da mesa, sem NetHit recente
+            if ((before.pos.z > 0.0f) != (ball.pos.z > 0.0f) && sinceNet > 0.1f) {
+                const float t = before.pos.z / (before.pos.z - ball.pos.z);
+                const Vec3 c = Lerp(before.pos, ball.pos, t);
+                if (std::fabs(c.x) < kNetHalfWidth - 0.01f && c.y > h + kBallRadius + 0.005f &&
+                    c.y < h + kNetHeight - 0.005f) {
+                    ++netTunnel;
+                }
+            }
+
+            // Energia: quiques na mesa (sem outros eventos) nunca devem ganhar energia
+            if (tableEv && !netEv && !other) {
+                const float e0 = SpecificEnergy(before);
+                const float e1 = SpecificEnergy(ball);
+                const float gain = e1 - e0;
+                if (gain > 0.01f * e0 + 0.30f) {
+                    ++energyGain;
+                    worstGain = std::max(worstGain, gain);
+                }
+            }
+        }
+        // Bola morta parada/rolando lentamente (ex.: encostada na rede) e valida para a fisica;
+        // o GameLogic encerra o ponto via regras/watchdog. Soft-lock = ainda em movimento apos 12 s.
+        if (!floorHit && Length(Vec3{ball.vel.x, 0.0f, ball.vel.z}) > 0.10f) {
+            if (stuck < 5) {
+                std::printf("  stuck sample: spin(%.6g,%.6g,%.6g) start(%.9g,%.9g,%.9g) v(%.9g,%.9g,%.9g) dt=%.6g -> pos(%.3f,%.3f,%.3f) vel(%.3f,%.3f,%.3f)\n",
+                            spin.x, spin.y, spin.z, start.x, start.y, start.z, vel.x, vel.y, vel.z, frameDt, ball.pos.x, ball.pos.y, ball.pos.z,
+                            ball.vel.x, ball.vel.y, ball.vel.z);
+            }
+            ++stuck;
+        }
+        if (!floorHit && lastFrameEvents > 2) {
+            ++eventFlood;
+        }
+    }
+
+    std::printf("[fuzz] %d shots: tableTunnel=%d netTunnel=%d energyGain=%d (worst %.3f J/kg) nan=%d stillMovingAfter12s=%d restingEventFlood=%d\n",
+                count, tableTunnel, netTunnel, energyGain, worstGain, nanCount, stuck, eventFlood);
+    CHECK(nanCount == 0, "NaN propagated in %d shots", nanCount);
+    CHECK(tableTunnel == 0, "%d shots tunneled/missed the table", tableTunnel);
+    CHECK(netTunnel == 0, "%d shots tunneled through the net", netTunnel);
+    CHECK(energyGain == 0, "%d table bounces gained energy", energyGain);
+    CHECK(stuck == 0, "%d shots still moving after 12 s without reaching the floor (soft-lock)", stuck);
+    CHECK(eventFlood == 0, "%d resting balls still emit a bounce event every sub-step", eventFlood);
+}
+
+// ---------------------------------------------------------------------------
+// 2. Tunelamento na raquete: raquete parada/movel atravessada por bolas rapidas
+// ---------------------------------------------------------------------------
+void FuzzPaddle(int count) {
+    Rng rng(0xBADA55u);
+    int tunnels = 0, misses = 0, nan = 0;
+    GameSettings s{};
+    for (int i = 0; i < count; ++i) {
+        const float paddleSpeed = rng.R(0.0f, 20.0f);
+        PaddleState p0{};
+        p0.pos = {rng.R(-0.3f, 0.3f), 1.0f + rng.R(-0.1f, 0.1f), -1.0f};
+        p0.rot = Quat::FromEulerYXZ(rng.R(-0.5f, 0.5f), rng.R(-0.5f, 0.5f), rng.R(-3.0f, 3.0f));
+        const Vec3 n = p0.rot.RotateVec({0.0f, 0.0f, 1.0f});
+        p0.linearVel = n * paddleSpeed;
+        const float frameDt = 1.0f / 90.0f;
+
+        // Bola mirando um ponto dentro de 70% da elipse, vindo de +Z
+        const Vec3 aimLocal{rng.R(-0.7f, 0.7f) * kPaddleRadiusX * 0.7f, rng.R(-0.7f, 0.7f) * kPaddleRadiusY * 0.7f, 0.0f};
+        const Vec3 aimWorld = p0.pos + p0.rot.RotateVec(aimLocal);
+        const float ballSpeed = rng.R(3.0f, 41.7f);
+        const Vec3 dir = Normalized(Vec3{rng.R(-0.15f, 0.15f), rng.R(-0.1f, 0.1f), -1.0f});
+        // Ponto de partida tal que o encontro ocorra em ~0.1 s considerando o movimento da raquete
+        const float tMeet = 0.06f;
+        const Vec3 start = aimWorld + p0.linearVel * tMeet - dir * (ballSpeed * tMeet) +
+                           Vec3{0.0f, 0.5f * kGravity * tMeet * tMeet, 0.0f};
+
+        Physics phys;
+        BallState ball{};
+        phys.ResetBall(ball, start, dir * ballSpeed, {rng.R(-400.0f, 400.0f), rng.R(-400.0f, 400.0f), 0.0f});
+        const PaddleState farP = FarPaddle(6.0f);
+        PaddleState prev = p0, curr = p0;
+        bool hit = false, passed = false;
+        for (int f = 0; f < 40 && !hit; ++f) {
+            prev = curr;
+            curr.pos = prev.pos + curr.linearVel * frameDt;
+            const BallState before = ball;
+            const PhysicsStepResult r = phys.StepFrame(ball, farP, farP, prev, curr, frameDt, s);
+            for (uint32_t e = 0; e < r.eventCount; ++e) {
+                if (r.events[e].type == PhysicsEventType::PaddleHitAi) hit = true;
+            }
+            if (!Finite(ball.pos) || !Finite(ball.vel)) { ++nan; break; }
+            if (!hit) {
+                // Lado da face (+Z local) no inicio e no fim do frame
+                const Quat qi = curr.rot.Conjugate();
+                const Vec3 l0 = prev.rot.Conjugate().RotateVec(before.pos - prev.pos);
+                const Vec3 l1 = qi.RotateVec(ball.pos - curr.pos);
+                if (l0.z > 0.0f && l1.z < 0.0f) {
+                    const float t = l0.z / (l0.z - l1.z);
+                    const Vec3 c = Lerp(l0, l1, t);
+                    const float nx = c.x / kPaddleRadiusX, ny = c.y / kPaddleRadiusY;
+                    if (nx * nx + ny * ny < 0.81f) { passed = true; break; }
+                }
+            }
+        }
+        if (passed) {
+            if (tunnels < 4) {
+                std::printf("  paddle tunnel: paddleSpeed=%.2f ballSpeed=%.2f start(%.3f %.3f %.3f) dir(%.3f %.3f %.3f) n(%.2f %.2f %.2f)\n",
+                            paddleSpeed, ballSpeed, start.x, start.y, start.z, dir.x, dir.y, dir.z, n.x, n.y, n.z);
+            }
+            ++tunnels;
+        }
+        else if (!hit) ++misses;
+    }
+    std::printf("[paddle] %d shots (paddle up to 20 m/s, ball up to 150 km/h): tunnels=%d noContact=%d nan=%d\n",
+                count, tunnels, misses, nan);
+    CHECK(tunnels == 0, "%d balls passed through the paddle face", tunnels);
+    CHECK(nan == 0, "%d NaN", nan);
+}
+
+// ---------------------------------------------------------------------------
+// 3. Balanco da IA: taxa de devolucao valida por oponente e por faixa de velocidade
+// ---------------------------------------------------------------------------
+struct ReturnStats { int attempts = 0; int returned = 0; int hits = 0; float maxPaddleJumpPerFrame = 0.0f; float maxPaddleAccel = 0.0f; };
+
+ReturnStats RunAiBalance(OpponentId id, float minKmh, float maxKmh, int count, uint32_t seed, float frameDt) {
+    Rng rng(seed);
+    ReturnStats st{};
+    GameSettings s{};
+    s.opponent = id;
+    const float h = s.tableHeight;
+    AiOpponent ai;
+    ai.Reset(id, h);
+    PaddleState aiCurr{};
+    aiCurr.pos = {0.0f, h + 0.28f, -1.58f};
+
+    for (int i = 0; i < count; ++i) {
+        // Tiro do jogador que quica legalmente no lado da IA
+        const float kmh = rng.R(minKmh, maxKmh);
+        const Vec3 start{rng.R(-0.5f, 0.5f), h + rng.R(0.15f, 0.40f), 1.45f};
+        const Vec3 land{rng.R(-0.6f, 0.6f), h + kBallRadius, rng.R(-1.2f, -0.35f)};
+        const Vec3 d{land.x - start.x, 0.0f, land.z - start.z};
+        const float horiz = kmh / 3.6f;
+        const float T = Length(d) / horiz;
+        Vec3 v = d * (1.0f / T);
+        v.y = (land.y - start.y + 0.5f * kGravity * T * T) / T;
+        const Vec3 spin{rng.R(-250.0f, 250.0f), rng.R(-120.0f, 120.0f), 0.0f};
+        {
+            // Pre-simulacao sem raquetes: corrige vy ate o primeiro quique cair no lado da IA
+            for (int it = 0; it < 12; ++it) {
+                Physics pre;
+                BallState b{};
+                pre.ResetBall(b, start, v, spin);
+                const PaddleState far = FarPaddle(6.0f);
+                int verdict = 0; // 1=ok, -1=curto/rede, 2=longo
+                for (int f = 0; f < 300 && verdict == 0; ++f) {
+                    const PhysicsStepResult r = pre.StepFrame(b, far, far, far, far, frameDt, s);
+                    for (uint32_t e = 0; e < r.eventCount && verdict == 0; ++e) {
+                        const auto t = r.events[e].type;
+                        if (t == PhysicsEventType::TableBounceAi) verdict = 1;
+                        else if (t == PhysicsEventType::FloorHit) verdict = (b.pos.z < 0.0f) ? 2 : -1;
+                        else verdict = -1;
+                    }
+                }
+                if (verdict == 1) break;
+                v.y += (verdict == 2) ? -0.25f : 0.25f;
+            }
+        }
+
+        Physics phys;
+        BallState ball{};
+        phys.ResetBall(ball, start, v, spin);
+        MatchState m{};
+        m.mode = GameMode::Match;
+        m.opponent = id;
+        m.phase = RallyPhase::InRally;
+        m.lastHitter = MatchSide::Player;
+        m.lastBounceSide = MatchSide::Player;
+        m.bouncesOnCurrentSide = 0;
+
+        const PaddleState farP = FarPaddle(6.0f);
+        bool legalStart = false, decided = false, success = false, aiHit = false;
+        float aura = 0.0f;
+        Vec3 prevVel = aiCurr.linearVel;
+        for (int f = 0; f < static_cast<int>(4.0f / frameDt) && !decided; ++f) {
+            const PaddleState aiPrev = aiCurr;
+            ai.Update(frameDt, ball, m, s, aiCurr, aura);
+            st.maxPaddleJumpPerFrame = std::max(st.maxPaddleJumpPerFrame, Length(aiCurr.pos - aiPrev.pos));
+            st.maxPaddleAccel = std::max(st.maxPaddleAccel, Length(aiCurr.linearVel - prevVel) / frameDt);
+            prevVel = aiCurr.linearVel;
+            const PhysicsStepResult r = phys.StepFrame(ball, farP, farP, aiPrev, aiCurr, frameDt, s);
+            for (uint32_t e = 0; e < r.eventCount && !decided; ++e) {
+                const auto t = r.events[e].type;
+                if (!legalStart) {
+                    if (t == PhysicsEventType::TableBounceAi) {
+                        legalStart = true;
+                        m.lastBounceSide = MatchSide::Ai;
+                        m.bouncesOnCurrentSide = 1;
+                    } else {
+                        decided = true; // tiro do jogador invalido: descarta
+                    }
+                    continue;
+                }
+                if (!aiHit) {
+                    if (t == PhysicsEventType::PaddleHitAi) {
+                        aiHit = true;
+                        m.lastHitter = MatchSide::Ai;
+                        m.bouncesOnCurrentSide = 0;
+                        m.currentRally++;
+                    } else if (t != PhysicsEventType::NetHit) {
+                        decided = true; // segundo quique / chao: IA nao devolveu
+                    }
+                } else {
+                    if (t == PhysicsEventType::TableBouncePlayer) { success = true; decided = true; }
+                    else if (t == PhysicsEventType::TableBounceAi || t == PhysicsEventType::FloorHit) { decided = true; }
+                }
+            }
+            CHECK(Finite(aiCurr.pos) && Finite(aiCurr.linearVel) && Finite(aiCurr.angularVel), "AI paddle non-finite");
+        }
+        if (legalStart) {
+            st.attempts++;
+            if (success) st.returned++;
+            if (aiHit) st.hits++;
+        }
+        // Deixa a IA recuperar entre tiros
+        for (int f = 0; f < static_cast<int>(0.6f / frameDt); ++f) {
+            BallState idle{};
+            ai.Update(frameDt, idle, m, s, aiCurr, aura);
+        }
+    }
+    return st;
+}
+
+void AiBalance() {
+    const OpponentId ids[4] = {OpponentId::Smile, OpponentId::Peco, OpponentId::Dragon, OpponentId::Kong};
+    const char* names[4] = {"Smile", "Peco", "Dragon", "Kong"};
+    std::printf("[ai] legal-return rate (Match rules)   slow 25-45   medium 45-75   fast 75-110 km/h   | max jump/frame, max accel\n");
+    for (int i = 0; i < 4; ++i) {
+        const ReturnStats a = RunAiBalance(ids[i], 25.0f, 45.0f, 150, 1000u + i, 1.0f / 90.0f);
+        const ReturnStats b = RunAiBalance(ids[i], 45.0f, 75.0f, 150, 2000u + i, 1.0f / 90.0f);
+        const ReturnStats c = RunAiBalance(ids[i], 75.0f, 110.0f, 150, 3000u + i, 1.0f / 90.0f);
+        const ReturnStats d = RunAiBalance(ids[i], 25.0f, 45.0f, 150, 1000u + i, 1.0f / 72.0f);
+        auto pct = [](const ReturnStats& r) { return r.attempts ? 100.0f * r.returned / r.attempts : 0.0f; };
+        std::printf("[ai] %-6s  %5.1f%% (%3d)  %5.1f%% (%3d)  %5.1f%% (%3d)  slow@72Hz %5.1f%%  | %.3f m, %.0f m/s^2 | contact %d/%d/%d\n",
+                    names[i], pct(a), a.attempts, pct(b), b.attempts, pct(c), c.attempts, pct(d),
+                    std::max({a.maxPaddleJumpPerFrame, b.maxPaddleJumpPerFrame, c.maxPaddleJumpPerFrame}),
+                    std::max({a.maxPaddleAccel, b.maxPaddleAccel, c.maxPaddleAccel}), a.hits, b.hits, c.hits);
+        CHECK(a.attempts >= 50, "%s: too few legal slow shots (%d)", names[i], a.attempts);
+        // Baseline (AI anterior, mesma fisica): slow 35-67%, medium 10-36%, fast 9-21%
+        CHECK(pct(a) >= 25.0f, "%s: returns only %.1f%% of slow balls (too weak)", names[i], pct(a));
+        CHECK(pct(c) <= 60.0f || c.attempts < 20, "%s: returns %.1f%% of fast balls (superhuman)", names[i], pct(c));
+        CHECK(a.maxPaddleAccel < 1200.0f, "%s: AI paddle acceleration %.0f m/s^2 (snapping)", names[i], a.maxPaddleAccel);
+        CHECK(std::fabs(pct(a) - pct(d)) <= 15.0f, "%s: frame-rate dependent return rate (90Hz %.1f vs 72Hz %.1f)",
+              names[i], pct(a), pct(d));
+        // Sem teleporte: no maximo ~ (velocidade max de swing * 1.15) por frame
+        CHECK(a.maxPaddleJumpPerFrame < 0.30f, "%s: AI paddle teleported %.3f m in one frame", names[i], a.maxPaddleJumpPerFrame);
+    }
+}
+
+#ifndef HPP_FUZZ_AI_ONLY
+// ---------------------------------------------------------------------------
+// 4. Soft-lock do GameLogic: cenarios que podiam travar a partida
+// ---------------------------------------------------------------------------
+FrameInput Idle(float dt) {
+    FrameInput in{};
+    in.deltaTimeSec = dt;
+    return in;
+}
+
+void SoftLockToss(GameMode mode, const char* name) {
+    GameSettings s{};
+    s.gameMode = mode;
+    GameLogic g;
+    g.Initialize(s);
+    SceneRenderState scene{};
+    MatchState m{};
+    GameStepOutput out{};
+    const float dt = 1.0f / 90.0f;
+
+    // Mao secundaria rastreada sobre o lado da IA, parada: lanca a bola para cima sem bater
+    FrameInput in = Idle(dt);
+    const int off = (s.dominantHand == Hand::Right) ? 0 : 1;
+    in.hands[off].tracked = true;
+    TableTransform xf{};
+    in.hands[off].gripPos = xf.TableToStage({0.0f, s.tableHeight + 0.30f, -0.45f});
+    for (int f = 0; f < 5; ++f) g.Update(in, s, false, scene, m, out);
+    in.hands[off].primaryBtnJustPressed = true;
+    g.Update(in, s, false, scene, m, out);
+    in.hands[off].primaryBtnJustPressed = false;
+    in.hands[off].gripPos = xf.TableToStage({0.0f, s.tableHeight + 0.60f, 1.6f}); // mao volta para o jogador
+    const bool tossed = (m.phase == RallyPhase::ServeToss);
+    float stuckSec = 0.0f;
+    for (int f = 0; f < static_cast<int>(20.0f / dt); ++f) {
+        g.Update(in, s, false, scene, m, out);
+        if (m.phase == RallyPhase::ServeToss) stuckSec += dt; else break;
+    }
+    std::printf("[softlock] %-12s toss over AI side: tossed=%d, ServeToss lasted %.2f s\n", name, tossed ? 1 : 0, stuckSec);
+    CHECK(tossed, "%s: toss did not start", name);
+    CHECK(stuckSec < 9.0f, "%s: soft-lock, ball tossed over AI half never resolved (%.1f s)", name, stuckSec);
+    CHECK(Finite(scene.ballStage.pos), "%s: ball NaN", name);
+}
+
+// BREAK GLASS: bolas infinitas caem sozinhas (sem lancar), rapido, e X trava o ponto de queda
+void BreakGlassFeederChecks() {
+    GameSettings s{};
+    s.gameMode = GameMode::TargetSmash;
+    GameLogic g;
+    g.Initialize(s);
+    SceneRenderState scene{};
+    MatchState m{};
+    GameStepOutput out{};
+    const float dt = 1.0f / 90.0f;
+    FrameInput in = Idle(dt);
+    in.hands[0].tracked = true;
+    in.hands[1].tracked = true;
+    TableTransform xf{};
+    in.hands[0].gripPos = xf.TableToStage({-0.30f, 1.00f, 1.60f});
+    in.hands[1].gripPos = xf.TableToStage({0.30f, 1.00f, 1.60f});
+    int drops = 0;
+    float longestServeToss = 0.0f, cur = 0.0f, firstDrop = -1.0f;
+    RallyPhase prev = m.phase;
+    for (int f = 0; f < static_cast<int>(20.0f / dt); ++f) {
+        g.Update(in, s, false, scene, m, out);
+        if (m.phase == RallyPhase::ServeToss) {
+            if (prev != RallyPhase::ServeToss) {
+                drops++;
+                if (firstDrop < 0.0f) firstDrop = f * dt;
+            }
+            cur += dt;
+            longestServeToss = std::max(longestServeToss, cur);
+        } else {
+            cur = 0.0f;
+        }
+        prev = m.phase;
+        CHECK(Finite(scene.ballStage.pos), "BreakGlass: ball NaN");
+    }
+    int active = 0;
+    for (const auto& t : scene.targets) active += t.active ? 1 : 0;
+    std::printf("[glass] 20 s unattended: drops=%d first=%.2f s longest fall=%.2f s targets=%d\n",
+                drops, firstDrop, longestServeToss, active);
+    CHECK(firstDrop >= 0.0f && firstDrop < 1.2f, "BreakGlass: first ball took %.2f s", firstDrop);
+    CHECK(drops >= 18, "BreakGlass: only %d balls in 20 s (feed too slow)", drops);
+    CHECK(longestServeToss < 2.6f, "BreakGlass: ball hung %.2f s", longestServeToss);
+    CHECK(active >= 6, "BreakGlass: wave has %d targets", active);
+
+    // X trava o ponto de queda na mao livre
+    in.hands[0].gripPos = xf.TableToStage({-0.20f, 1.30f, 0.90f});
+    in.hands[0].primaryBtnJustPressed = true;
+    g.Update(in, s, false, scene, m, out);
+    in.hands[0].primaryBtnJustPressed = false;
+    CHECK(scene.glassDropAnchor.w > 0.5f, "BreakGlass: X did not lock the drop point");
+    bool sawNearAnchor = false;
+    for (int f = 0; f < 180 && !sawNearAnchor; ++f) {
+        g.Update(in, s, false, scene, m, out);
+        if (m.phase == RallyPhase::ServeToss) {
+            const Vec3 d = scene.ballStage.pos - Vec3{scene.glassDropAnchor.x, scene.glassDropAnchor.y, scene.glassDropAnchor.z};
+            if (Length(d) < 0.25f) sawNearAnchor = true;
+        }
+    }
+    CHECK(sawNearAnchor, "BreakGlass: ball did not drop from the locked point");
+
+    // Niveis: nomes em ciclo de 7 e pontos por tipo
+    CHECK(std::string(GameLogic::TargetLevelName(4)) == "BALLOON SKY", "level 4 name");
+    CHECK(std::string(GameLogic::TargetLevelName(8)) == GameLogic::TargetLevelName(1), "levels cycle every 7");
+    CHECK(GameLogic::TargetPoints(TargetKind::Watermelon) > GameLogic::TargetPoints(TargetKind::Can), "melon worth more than can");
+}
+
+void SoftLockMachineModes() {
+    const GameMode modes[2] = {GameMode::TrainingMachine, GameMode::SmashPractice};
+    const char* names[2] = {"Training", "SmashPract"};
+    for (int k = 0; k < 2; ++k) {
+        GameSettings s{};
+        s.gameMode = modes[k];
+        GameLogic g;
+        g.Initialize(s);
+        SceneRenderState scene{};
+        MatchState m{};
+        GameStepOutput out{};
+        Rng rng(77u + k);
+        float inPlay = 0.0f, worst = 0.0f;
+        int transitions = 0;
+        RallyPhase last = RallyPhase::WaitingForServe;
+        for (int f = 0; f < static_cast<int>(240.0f / (1.0f / 90.0f)); ++f) {
+            const float dt = rng.R(1.0f / 120.0f, 1.0f / 60.0f);
+            FrameInput in = Idle(dt);
+            // Jogador ausente (maos nao rastreadas): a maquina lanca bolas indefinidamente
+            g.Update(in, s, false, scene, m, out);
+            const bool inPlayPhase = (m.phase == RallyPhase::ServeToss || m.phase == RallyPhase::ServeBounceOwn ||
+                                      m.phase == RallyPhase::ServeCrossNet || m.phase == RallyPhase::InRally);
+            inPlay = inPlayPhase ? inPlay + dt : 0.0f;
+            worst = std::max(worst, inPlay);
+            if (m.phase != last) { ++transitions; last = m.phase; }
+            CHECK(Finite(scene.ballStage.pos) && Finite(scene.aiPaddleStage.pos), "%s: NaN in scene", names[k]);
+            if (m.phase == RallyPhase::MatchOver) break;
+        }
+        std::printf("[softlock] %-12s 240 s unattended: phase transitions=%d, longest in-play stretch=%.2f s, score %u-%u\n",
+                    names[k], transitions, worst, m.playerScore, m.aiScore);
+        CHECK(worst < 10.0f, "%s: ball in play for %.1f s without resolution", names[k], worst);
+        CHECK(m.trainingAttempts >= 20, "%s: machine fed only %u balls in 240 s", names[k], m.trainingAttempts);
+        // Placar dos modos livres: bola perdida soma para a maquina (antes ficava 0-0)
+        CHECK(m.aiScore >= 20, "%s: scoreboard stuck (%u-%u)", names[k], m.playerScore, m.aiScore);
+    }
+}
+
+void NanInputRobustness() {
+    GameSettings s{};
+    GameLogic g;
+    g.Initialize(s);
+    SceneRenderState scene{};
+    MatchState m{};
+    GameStepOutput out{};
+    FrameInput in = Idle(std::nanf(""));
+    in.hands[1].tracked = true;
+    in.hands[1].gripPos = {std::nanf(""), 1.0f, 0.0f};
+    in.hands[1].linearVel = {INFINITY, 0.0f, 0.0f};
+    in.hmdPos = {std::nanf(""), 1.6f, 0.0f};
+    for (int f = 0; f < 200; ++f) {
+        in.hands[1].primaryBtnJustPressed = (f == 10);
+        g.Update(in, s, false, scene, m, out);
+    }
+    CHECK(Finite(scene.aiPaddleStage.pos), "AI paddle NaN after NaN input");
+    CHECK(std::isfinite(m.currentBallKmh), "ball kmh NaN after NaN input");
+    std::printf("[nan] NaN/inf input robustness: ball=(%.2f,%.2f,%.2f)\n", scene.ballStage.pos.x, scene.ballStage.pos.y, scene.ballStage.pos.z);
+}
+
+void InfiniteHeroChecks() {
+    // ULT INFINITA: gatilho direito liga/desliga o Hero Time; carga sempre 100%, sem limite de tempo
+    GameSettings s{};
+    s.gameMode = GameMode::TrainingMachine;
+    s.machineIntervalSec = 0.7f;
+    s.infiniteHero = true;
+    GameLogic g;
+    g.Initialize(s);
+    SceneRenderState scene{};
+    MatchState m{};
+    GameStepOutput out{};
+    const float dt = 1.0f / 90.0f;
+    FrameInput in = Idle(dt);
+    const int dom = (s.dominantHand == Hand::Right) ? 1 : 0;
+    in.hands[dom].tracked = true;
+    in.hands[dom].gripPos = {0.3f, 1.0f, 0.4f};
+    auto run = [&](int frames) { for (int k = 0; k < frames; ++k) g.Update(in, s, false, scene, m, out); };
+    auto click = [&]() {
+        in.hands[dom].triggerJustPressed = true;
+        g.Update(in, s, false, scene, m, out);
+        in.hands[dom].triggerJustPressed = false;
+    };
+    run(120);
+    CHECK(m.heroCharge >= 0.999f, "infinite ult: charge must be 100%% (%.2f)", m.heroCharge);
+    click();
+    CHECK(m.heroTimeActive, "infinite ult: trigger must turn Hero Time on");
+    run(900); // 10 s: no modo normal acabaria em 5.5 s
+    CHECK(m.heroTimeActive, "infinite ult: Hero Time must not expire");
+    CHECK(m.heroCharge >= 0.999f, "infinite ult: charge must stay 100%%");
+    click();
+    CHECK(!m.heroTimeActive, "infinite ult: second click must turn Hero Time off");
+    run(5);
+    CHECK(!m.heroTimeActive, "infinite ult: must stay off (no instant re-activation)");
+    click();
+    CHECK(m.heroTimeActive, "infinite ult: can turn on again");
+    // Desligando a opcao, volta ao normal: Hero Time expira em 5.5 s
+    s.infiniteHero = false;
+    run(540);
+    CHECK(!m.heroTimeActive, "normal ult must expire after leaving infinite mode");
+    std::printf("[ult] infinite toggle ok\n");
+}
+
+void RewindChecks() {
+    // Detector de duplo toque (histerese 0.6 / 0.35, janela 0.30 s, toque curto <= 0.25 s)
+    auto runTaps = [](float hold1, float gap, float hold2) {
+        RewindTapDetector d;
+        const float dt = 1.0f / 90.0f;
+        bool fired = false;
+        float t = 0.0f;
+        auto feed = [&](float v, float dur) { for (float e = 0.0f; e < dur; e += dt) { fired |= d.Update(v, dt); t += dt; } };
+        feed(0.0f, 0.2f);
+        feed(0.9f, hold1);
+        feed(0.1f, gap);
+        feed(0.9f, hold2);
+        feed(0.0f, 0.2f);
+        return fired;
+    };
+    CHECK(runTaps(0.08f, 0.10f, 0.08f), "quick double tap must fire");
+    CHECK(!runTaps(0.08f, 0.40f, 0.08f), "slow double tap must not fire");
+    CHECK(!runTaps(0.50f, 0.10f, 0.08f), "long first press (slow-mo hold) must not fire");
+    {
+        RewindTapDetector d;
+        bool fired = false;
+        for (int i = 0; i < 200; ++i) fired |= d.Update(0.5f, 1.0f / 90.0f); // entre os limiares: sem borda
+        CHECK(!fired && !d.IsPressed(), "hysteresis band must not create edges");
+    }
+
+    // Rewind em jogo: TrainingMachine sem jogador; volta ~3 s e restaura o contador de lancamentos
+    GameSettings s{};
+    s.gameMode = GameMode::TrainingMachine;
+    s.machineIntervalSec = 0.7f;
+    GameLogic g;
+    g.Initialize(s);
+    SceneRenderState scene{};
+    MatchState m{};
+    GameStepOutput out{};
+    const float dt = 1.0f / 90.0f;
+    FrameInput in = Idle(dt);
+    const int off = (s.dominantHand == Hand::Right) ? 0 : 1;
+    in.hands[off].tracked = true;
+    in.hands[off].gripPos = {-0.2f, 1.0f, -0.2f};
+
+    for (int f = 0; f < 900; ++f) {
+        g.Update(in, s, false, scene, m, out);
+
+    }
+    CHECK(g.GetRewindSnapshotCount() == GameLogic::kRewindCapacity, "rewind ring not full (%u)", g.GetRewindSnapshotCount());
+    const uint32_t before = m.trainingAttempts;
+    const uint32_t countBefore = m.rewindEventCount;
+    int f = 900;
+    auto tap = [&](float v, int frames) {
+        for (int k = 0; k < frames; ++k, ++f) {
+            in.hands[off].squeeze = v;
+            g.Update(in, s, false, scene, m, out);
+        }
+    };
+    tap(0.9f, 2); // GRIP: dispara no 1o aperto
+    const bool fired = (m.rewindEventCount == countBefore + 1);
+    CHECK(fired, "grip press did not rewind");
+    CHECK(m.rewindFxTimer > 0.5f, "rewindFxTimer not set (%.2f)", m.rewindFxTimer);
+    CHECK(scene.rewindEventCount == m.rewindEventCount, "scene rewind counter not exposed");
+    CHECK(!m.slowMoActive, "slow-mo must be cancelled when rewind fires");
+    // Animacao de rebobinar em andamento; termina em ~kRewindPlaybackSec
+    CHECK(g.IsRewindPlaying(), "rewind playback did not start");
+    // Bolinhas fantasma do caminho: varias, afinando em cone ate o alvo
+    tap(0.0f, 3);
+    CHECK(scene.rewindGhostCount >= 2u, "rewind ghost balls missing (%u)", scene.rewindGhostCount);
+    {
+        bool cone = true;
+        for (uint32_t i = 1; i < scene.rewindGhostCount; ++i) {
+            if (scene.rewindGhosts[i].w > scene.rewindGhosts[i - 1].w + 1e-4f) cone = false;
+        }
+        CHECK(cone, "rewind ghosts must taper toward the target");
+        CHECK(scene.trajectoryPreviewCount >= 2u, "rewind funnel path missing (%u)", scene.trajectoryPreviewCount);
+    }
+    for (int w = 0; w < 420 && g.IsRewindPlaying(); ++w) tap(0.0f, 1); // camera lenta: ate ~4 s
+    CHECK(!g.IsRewindPlaying(), "rewind playback did not finish within 4.7 s");
+    // Alvo: logo antes do ultimo lancamento da maquina (sem toques do jogador) => 1..4 lancamentos desfeitos
+    const uint32_t expected = (before > 2u) ? before - 2u : 0u;
+    const uint32_t restored = m.trainingAttempts;
+    const float fxAtRewind = m.rewindFxTimer;
+    CHECK(restored <= before && restored + 4u >= before, "rewind restored attempts=%u (expected ~%u, before %u)", restored, expected, before);
+    CHECK(g.GetRewindSnapshotCount() < GameLogic::kRewindCapacity, "history after restore point not discarded (%u)",
+          g.GetRewindSnapshotCount());
+    // Tempo congelado: a bola em jogo fica parada no ar esperando a nova jogada
+    CHECK(g.IsRewindFrozen(), "ball must stay frozen in time after the rewind");
+    const Vec3 frozenPos = scene.ballStage.pos;
+    tap(0.0f, 60);
+    CHECK(g.IsRewindFrozen() && Length(scene.ballStage.pos - frozenPos) < 1e-4f, "frozen ball moved (%.4f m)",
+          Length(scene.ballStage.pos - frozenPos));
+    CHECK(m.trainingAttempts == restored, "machine kept launching while time was frozen");
+    // GRIP com a bola congelada solta o tempo (nao dispara outro rewind)
+    tap(0.9f, 2);
+    CHECK(!g.IsRewindFrozen(), "grip must release the frozen ball");
+    CHECK(m.rewindEventCount == countBefore + 1, "releasing the freeze must not count as a new rewind");
+    tap(0.0f, 10);
+    CHECK(Length(scene.ballStage.pos - frozenPos) > 1e-3f, "ball did not resume after release");
+    // Cooldown: um segundo aperto imediato nao dispara
+    tap(0.9f, 2);
+    CHECK(m.rewindEventCount == countBefore + 1, "rewind cooldown not respected");
+    // Menu aberto: nao grava instantaneos
+    const uint32_t c0 = g.GetRewindSnapshotCount();
+    in.hands[off].squeeze = 0.0f;
+    for (int k = 0; k < 90; ++k) g.Update(in, s, true, scene, m, out);
+    CHECK(g.GetRewindSnapshotCount() == c0, "snapshots recorded while UI blocks gameplay");
+    // Mudanca de modo limpa o buffer
+    s.gameMode = GameMode::EndlessRally;
+    g.Update(in, s, true, scene, m, out);
+    CHECK(g.GetRewindSnapshotCount() == 0, "mode change must clear rewind buffer (%u)", g.GetRewindSnapshotCount());
+    std::printf("[rewind] tap detector ok, rewind fired=%d, attempts %u -> %u (expected ~%u), fx=%.2f\n",
+                fired ? 1 : 0, before, restored, expected, fxAtRewind);
+}
+
+#endif // HPP_FUZZ_AI_ONLY
+
+} // namespace
+
+int main() {
+    FuzzShots(6000);
+    FuzzPaddle(3000);
+    AiBalance();
+#ifndef HPP_FUZZ_AI_ONLY
+    SoftLockToss(GameMode::Match, "Match");
+    BreakGlassFeederChecks();
+    SoftLockMachineModes();
+    NanInputRobustness();
+    RewindChecks();
+    InfiniteHeroChecks();
+#endif
+    std::printf("==== physics_fuzz: %d checks, %d failures ====\n", gChecks, gFailures);
+    return gFailures == 0 ? 0 : 1;
+}

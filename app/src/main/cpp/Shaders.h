@@ -353,6 +353,31 @@ void main() {
 
         fragColor = vec4(srgbToLinear(cShaded), 1.0);
         return;
+    } else if (matType == 8) {
+        // Manequim SUPERHOT sem rosto (todos os presets): cor solida por oponente (vColor),
+        // facetas planas sutis, 3 tons limpos + brilho branco suave. Sem rim/aura colorido,
+        // sem hachura e sem dessaturacao MangaBW (oponente sempre legivel por cor).
+        vec3 rawFlatM = cross(dFdx(vWorldPos), dFdy(vWorldPos));
+        vec3 flatNM = (dot(rawFlatM, rawFlatM) > 1e-10) ? normalize(rawFlatM) : N;
+        if (dot(flatNM, N) < 0.0) flatNM = -flatNM;
+
+        mediump vec3 baseM = albedo;
+        mediump float mNdotl = dot(flatNM, L) + dot(flatNM, vec3(0.18, 0.27, -0.21)) * 0.10;
+        mediump float mLit = smoothstep(0.20, 0.30, mNdotl);
+        mediump float mMid = smoothstep(-0.25, -0.15, mNdotl);
+        mediump vec3 mCol = mix(baseM * 0.42, baseM * 0.72, mMid);
+        mCol = mix(mCol, min(baseM * 1.08 + vec3(0.03), vec3(1.0)), mLit);
+
+        vec3 Hm = normalize(L + V);
+        mediump float mSpec = smoothstep(0.90, 0.96, max(dot(flatNM, Hm), 0.0)) * mLit;
+        mCol += vec3(0.16) * mSpec;
+
+        // Escurecimento leve na silhueta (normal suave) para recortar contra a galeria branca
+        mediump float mEdge = smoothstep(0.55, 0.95, pow(1.0 - max(dot(N, V), 0.0), 1.5));
+        mCol = mix(mCol, baseM * 0.38, mEdge * 0.35);
+
+        fragColor = vec4(srgbToLinear(mCol), 1.0);
+        return;
     } else if (matType == 4 && uPresetParams.x > 2.5 && uBaseTint.g > 0.80) {
         // Raquete SUPERHOT: preto fosco com borracha vermelha (#E8141E)
         if (vColor.r > 0.5 && vColor.g < 0.35) {
@@ -677,6 +702,8 @@ precision mediump float;
 
 in vec2 vUV;
 uniform vec4 uNetColor; // rgb: cor da malha, a: opacidade da fita
+uniform vec4 uNetSize;  // x: largura (m), y: altura (m), z: numero de buracos
+uniform vec4 uNetHoles[4]; // buracos queimados: xy (m, x centrado), z: raio, w: calor da brasa
 
 out vec4 fragColor;
 
@@ -698,7 +725,29 @@ void main() {
     vec3 col = mix(uNetColor.rgb, vec3(0.97), topTape);
     float alpha = max(mesh * 0.68, topTape * uNetColor.a);
 
-    fragColor = vec4(srgbToLinear(col), alpha);
+    // Buracos queimados pela bola de fogo: centro vazado, borda irregular carbonizada com brasa
+    float burn = 0.0;
+    float ember = 0.0;
+    vec2 p = vec2((vUV.x - 0.5) * uNetSize.x, vUV.y * uNetSize.y);
+    for (int i = 0; i < 4; ++i) {
+        if (float(i) < uNetSize.z) {
+            vec4 h = uNetHoles[i];
+            vec2 d = p - h.xy;
+            float dist = length(d);
+            float ang = atan(d.y, d.x);
+            float rr = h.z * (1.0 + 0.16 * sin(ang * 7.0 + h.x * 53.0) + 0.07 * sin(ang * 13.0 + h.y * 91.0));
+            if (dist < rr) discard;
+            float ring = 1.0 - smoothstep(rr, rr * 1.7 + 0.002, dist);
+            burn = max(burn, ring);
+            ember = max(ember, h.w * (1.0 - smoothstep(rr, rr * 1.25 + 0.001, dist)));
+        }
+    }
+    col = mix(col, vec3(0.06, 0.035, 0.02), burn * 0.9);
+    alpha = max(alpha, burn * 0.85);
+    vec3 lin = srgbToLinear(col) + vec3(1.0, 0.42, 0.06) * ember * 2.2;
+    alpha = max(alpha, ember);
+
+    fragColor = vec4(lin, alpha);
 }
 )GLSL";
 

@@ -7,6 +7,7 @@ namespace hpp {
 struct PhysicsStepResult {
     std::array<PhysicsEvent, kMaxFrameEvents> events{};
     uint32_t eventCount = 0;
+    uint32_t substeps = 0; // sub-steps de 480Hz efetivamente executados neste frame
 };
 
 class Physics {
@@ -43,6 +44,7 @@ private:
     float player2HitCooldown_ = 0.0f;
     float aiHitCooldown_ = 0.0f;
     float netHitCooldown_ = 0.0f;
+    bool tableContactLastStep_ = false; // bola em contato continuo (rolando/parada) com a mesa
 
     bool SweptBallVsPaddle(
         BallState& ball,
@@ -53,7 +55,7 @@ private:
         PhysicsEvent& outEvent);
 
     void StepBallAerodynamics(BallState& ball, float dt, const GameSettings& settings);
-    bool ResolveTableCollision(BallState& ball, float tableHeight, float spinMult, PhysicsEvent& outEvent);
+    bool ResolveTableCollision(BallState& ball, const Vec3& prevBallPos, float tableHeight, float spinMult, PhysicsEvent& outEvent);
     bool ResolveNetCollision(BallState& ball, const Vec3& prevBallPos, float tableHeight, PhysicsEvent& outEvent);
     bool ResolveFloorCollision(BallState& ball, PhysicsEvent& outEvent);
 };

@@ -115,6 +115,8 @@ struct ShaderSet {
 
     ShaderProgram net;
     GLint uNetColor = -1;
+    GLint uNetSize = -1;
+    GLint uNetHoles = -1;
 
     ShaderProgram ribbon;
     GLint uTrailColors = -1;
@@ -218,16 +220,6 @@ PresetVisualTokens GetPresetTokens(VisualPreset preset) {
     }
 }
 
-Vec4 GetOpponentAuraColor(OpponentId id) {
-    switch (id) {
-    case OpponentId::Smile:  return {0.00f, 0.94f, 1.00f, 1.0f}; // Cyan eletrico
-    case OpponentId::Peco:   return {1.00f, 0.82f, 0.40f, 1.0f}; // Estrela dourada
-    case OpponentId::Dragon: return {0.96f, 0.65f, 0.08f, 1.0f}; // Ouro imperial
-    case OpponentId::Kong:   return {0.06f, 0.73f, 0.51f, 1.0f}; // Jade vivo
-    default:                 return {0.00f, 0.94f, 1.00f, 1.0f};
-    }
-}
-
 size_t AlignUp(size_t value, size_t alignment) {
     if (alignment <= 1) return value;
     return ((value + alignment - 1) / alignment) * alignment;
@@ -293,12 +285,14 @@ Quat QuatFromBasis(const Vec3& xAxis, const Vec3& yAxis, const Vec3& zAxis) {
 Mat4 ComputeAnimeBallModel(const BallState& ball, float timeSec, float* outSpinFactor = nullptr) {
     const float spinMag = Length(ball.spinRadPerSec);
     const float speed = Length(ball.vel);
-    if (ball.heldForServe || (spinMag < 105.0f && speed < 10.0f)) {
+    if (ball.heldForServe || (spinMag < 70.0f && speed < 10.0f)) {
         if (outSpinFactor) *outSpinFactor = 0.0f;
         return Mat4::TRS(ball.pos, ball.visualRot, {1.0f, 1.0f, 1.0f});
     }
 
-    const float spinFactor = Clamp((spinMag - 105.0f) / 360.0f, 0.0f, 1.0f);
+    // Curva suave (smoothstep) a partir de ~70 rad/s: slices/chops fortes chegam perto do maximo
+    const float spinLin = Clamp((spinMag - 70.0f) / 300.0f, 0.0f, 1.0f);
+    const float spinFactor = spinLin * spinLin * (3.0f - 2.0f * spinLin);
     const float speedFactor = Clamp((speed - 9.0f) / 22.0f, 0.0f, 1.0f);
     if (outSpinFactor) *outSpinFactor = spinFactor;
 
@@ -323,10 +317,11 @@ Mat4 ComputeAnimeBallModel(const BallState& ball, float timeSec, float* outSpinF
         yAxis = Normalized(Cross(zAxis, xAxis));
     }
 
-    const float sAxis = Clamp(1.0f - 0.17f * spinFactor, 0.76f, 1.28f);
-    const float wobble = std::sin(timeSec * (48.0f + 38.0f * spinFactor)) * 0.11f * spinFactor;
-    const float sEq1 = Clamp(1.0f + 0.14f * spinFactor + 0.10f * speedFactor + wobble, 0.76f, 1.28f);
-    const float sEq2 = Clamp(1.0f + 0.11f * spinFactor - 0.04f * speedFactor - wobble * 0.65f, 0.76f, 1.28f);
+    // Achatamento estilo anime ao longo do eixo do spin ("disco" girando no vento) + equador alargado
+    const float sAxis = Clamp(1.0f - 0.45f * spinFactor, 0.52f, 1.30f);
+    const float wobble = std::sin(timeSec * (48.0f + 38.0f * spinFactor)) * 0.07f * spinFactor;
+    const float sEq1 = Clamp(1.0f + 0.30f * spinFactor + 0.10f * speedFactor + wobble, 0.76f, 1.45f);
+    const float sEq2 = Clamp(1.0f + 0.26f * spinFactor - 0.04f * speedFactor - wobble * 0.65f, 0.76f, 1.45f);
 
     const Quat deformRot = QuatFromBasis(xAxis, yAxis, zAxis);
     const Quat localSpin = deformRot.Conjugate() * ball.visualRot.Normalized();
@@ -451,6 +446,8 @@ bool CompileShaderSet(ShaderSet& set, bool useMultiview) {
 
     set.uOutlineWidthMeters = glGetUniformLocation(set.outline.id, "uOutlineWidthMeters");
     set.uNetColor = glGetUniformLocation(set.net.id, "uNetColor");
+    set.uNetSize = glGetUniformLocation(set.net.id, "uNetSize");
+    set.uNetHoles = glGetUniformLocation(set.net.id, "uNetHoles");
     set.uTrailColors = glGetUniformLocation(set.ribbon.id, "uTrailColors");
     set.uTrailState = glGetUniformLocation(set.ribbon.id, "uTrailState");
     set.uSpeedlineParams = glGetUniformLocation(set.speedlines.id, "uSpeedlineParams");
@@ -468,6 +465,12 @@ bool CompileShaderSet(ShaderSet& set, bool useMultiview) {
 GpuMesh UploadMesh(const MeshData& data) {
     GpuMesh mesh{};
     if (data.vertices.empty() || data.indices.empty()) return mesh;
+    if (data.vertices.size() > 65536u) {
+        // Indices sao GL_UNSIGNED_SHORT: malhas maiores teriam indices truncados (geometria corrompida)
+        HPP_LOGE("UploadMesh: %zu vertices excede o limite de indices 16-bit; malha ignorada",
+                 data.vertices.size());
+        return mesh;
+    }
 
     glGenVertexArrays(1, &mesh.vao);
     glGenBuffers(1, &mesh.vbo);
@@ -517,17 +520,11 @@ void DestroyMesh(GpuMesh& mesh) {
 }
 
 struct OpponentMeshes {
-    GpuMesh body;
-    GpuMesh chest;
-    GpuMesh eyes;
-    GpuMesh aura;
+    GpuMesh body; // Manequim SUPERHOT sem rosto (olhos/placa/aura nao sao mais desenhados)
 };
 
 void DestroyOpponentMeshes(OpponentMeshes& om) {
     DestroyMesh(om.body);
-    DestroyMesh(om.chest);
-    DestroyMesh(om.eyes);
-    DestroyMesh(om.aura);
 }
 
 } // namespace
@@ -581,6 +578,11 @@ struct Renderer::Impl {
     GpuMesh vaseMesh;
     GpuMesh glassPaneMesh;
     GpuMesh bullseyeMesh;
+    GpuMesh canMesh;
+    GpuMesh balloonMesh;
+    GpuMesh wineGlassMesh;
+    GpuMesh lightBulbMesh;
+    GpuMesh watermelonMesh;
     GpuMesh shardMesh;
     std::array<OpponentMeshes, 4> opponents{};
 
@@ -592,7 +594,7 @@ struct Renderer::Impl {
     GLuint shockwaveVao = 0;
     GLuint shockwaveQuadVbo = 0;
     GLuint shockwaveInstVbo = 0;
-    std::array<ShockwaveInstance, kMaxImpactSparks + 1> shockwaveInstances{};
+    std::array<ShockwaveInstance, kMaxImpactSparks + 9> shockwaveInstances{}; // + saque + 2 REWIND + 6 tornado de spin
 
     GLuint speedlinesVao = 0;
     GLuint speedlinesVbo = 0;
@@ -605,7 +607,8 @@ struct Renderer::Impl {
     GLuint uiLineVao = 0;
     GLuint uiLineMeshVbo = 0;
     GLuint uiLineInstVbo = 0;
-    std::array<UiLineInstance, kMaxUiLines> uiLineInstances{};
+    // UI lines [0, kMaxUiLines) + segmentos de trajetoria (ate kMaxUiLines) no mesmo buffer
+    std::array<UiLineInstance, kMaxUiLines * 2> uiLineInstances{};
 
     // Atlas de fonte da UI 3D
     GLuint fontTex = 0;
@@ -690,7 +693,8 @@ struct Renderer::Impl {
         return true;
     }
 
-    GLuint GetOrCreateFbo(GLuint colorTex, uint8_t eye, bool isMultiview, uint8_t requestedSamples) {
+    GLuint GetOrCreateFbo(GLuint colorTex, uint8_t eye, bool isMultiview, uint8_t requestedSamples,
+                          bool layered = false) {
         for (const auto& entry : cachedFbos) {
             if (entry.texId == colorTex && entry.eye == eye) {
                 return entry.fbo;
@@ -720,6 +724,12 @@ struct Renderer::Impl {
                 pfnFbTexMultiview(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, depthTex, 0, 0, 2);
                 status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
             }
+        } else if (layered) {
+            // Fallback 2-pass sobre swapchain multiview (GL_TEXTURE_2D_ARRAY): anexar a camada do olho.
+            // EXT_multisampled_render_to_texture nao suporta camadas -> sem MSAA neste caminho raro.
+            glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, colorTex, 0, eye);
+            glFramebufferTextureLayer(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, depthTex, 0, eye);
+            status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
         } else {
             if (samples > 1 && caps.glExtMsaaRtt && pfnFbTex2DMsaaExt) {
                 pfnFbTex2DMsaaExt(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorTex, 0, samples);
@@ -851,10 +861,17 @@ struct Renderer::Impl {
         const Vec3 ballChar = ballTable - rootTable;
 
         const float bounceY = std::abs(std::sin(timeSec * bounceFreq)) * bounceAmp;
-        const float torsoYaw = Clamp(paddleChar.x * 0.55f, -0.45f, 0.45f);
+        // Corpo acompanha o golpe: gira o tronco com a velocidade lateral da raquete, inclina
+        // para frente no ataque e agacha para bolas baixas (nada de boneco paradao)
+        const Vec3 paddleVelT = xf.StageToTableDir(scene.aiPaddleStage.linearVel);
+        const float swingTwist = Clamp(paddleVelT.x * 0.06f, -0.35f, 0.35f);
+        const float torsoYaw = Clamp(paddleChar.x * 0.55f + swingTwist, -0.70f, 0.70f);
+        const float lunge = Clamp(paddleVelT.z * 0.025f, -0.06f, 0.18f);
+        const float crouch = Clamp((1.05f * heightScale - paddleChar.y) * 0.35f, 0.0f, 0.12f);
+        leanForward += lunge + crouch * 0.8f;
         const Quat chestRot = Quat::FromEulerYXZ(torsoYaw, leanForward, 0.0f);
 
-        const float pelvisY = 0.90f * heightScale + bounceY;
+        const float pelvisY = 0.90f * heightScale + bounceY - crouch;
         const float waistY = pelvisY + 0.07f * heightScale;
         const float chestY = pelvisY + 0.24f * heightScale;
         const Vec3 headPos{0.0f, pelvisY + 0.55f * heightScale, std::sin(leanForward) * 0.14f};
@@ -879,7 +896,9 @@ struct Renderer::Impl {
 
         // Braco direito (2-bone analytic aiming para aiPaddleStage!)
         const Vec3 rShoulderPos = Vec3{0.0f, chestY, 0.0f} + chestRot.RotateVec({shoulderW + 0.045f, 0.24f, 0.0f});
-        const Vec3 targetWrist = paddleChar + Vec3{0.0f, -0.05f, -0.03f};
+        // Mao segura o CABO da raquete (segue a inclinacao/diagonal da raquete, como a do jogador)
+        const Quat paddleRotT = xf.StageToTableRot(scene.aiPaddleStage.rot);
+        const Vec3 targetWrist = paddleChar + paddleRotT.RotateVec({0.0f, -0.120f, -0.012f});
         Vec3 toTarget = targetWrist - rShoulderPos;
         const float L1 = 0.27f;
         const float L2 = 0.26f;
@@ -901,7 +920,7 @@ struct Renderer::Impl {
         const Quat rForeRot = QuatAimDir({0.0f, -1.0f, 0.0f}, targetWrist - rElbowPos);
         outObj.uJointMats[7] = Mat4::TRS(rShoulderPos, rUpperRot);
         outObj.uJointMats[8] = Mat4::TRS(rElbowPos, rForeRot);
-        outObj.uJointMats[9] = Mat4::TRS(targetWrist, Quat::Identity());
+        outObj.uJointMats[9] = Mat4::TRS(targetWrist, paddleRotT);
 
         // Pernas plantadas no chao
         const float stanceX = (scene.opponent == OpponentId::Dragon || scene.opponent == OpponentId::Kong) ? 0.17f : 0.13f;
@@ -1043,13 +1062,42 @@ struct Renderer::Impl {
         obj.uBaseTint = isSuperhot
             ? Vec4{0.10f, 0.10f, 0.12f, 1.0f}
             : Vec4{0.16f, 0.19f, 0.25f, 1.0f};
-        for (float px : {-kNetHalfWidth, kNetHalfWidth}) {
-            obj.uModel = Mat4::TRS(
-                xf.TableToStage({px, th + kNetHeight * 0.5f, 0.0f}),
-                Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, xf.yawRad),
-                {0.012f, kNetHeight * 0.52f, 0.012f});
+        // Postes da rede (ITTF: 15.25 cm para fora da lateral) + PRESILHA que os prende a borda da mesa
+        // (sem ela os postes pareciam flutuar/ultrapassar a mesa)
+        {
+            const Quat yawQ = Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, xf.yawRad);
+            constexpr float kClampDrop = 0.045f;   // poste desce abaixo do tampo ate a garra
+            constexpr float kClampInset = 0.045f;  // quanto a garra avanca sobre o tampo
             obj.uMaterialParams = {0.0f, 0.0f, isSuperhot ? 0.15f : 0.4f, 0.0f};
-            DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
+            for (float sgn : {-1.0f, 1.0f}) {
+                const float px = sgn * kNetHalfWidth;
+                // Poste: de (th - kClampDrop) ate (th + kNetHeight)
+                const float postBottom = th - kClampDrop;
+                const float postTop = th + kNetHeight;
+                obj.uModel = Mat4::TRS(
+                    xf.TableToStage({px, 0.5f * (postBottom + postTop), 0.0f}), yawQ,
+                    {0.012f, 0.5f * (postTop - postBottom), 0.012f});
+                DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
+
+                // Braco da garra: do poste ate um pouco por dentro da borda, logo abaixo do tampo
+                const float armInner = sgn * (kTableHalfWidth - kClampInset);
+                const float armCx = 0.5f * (px + armInner);
+                const float armHalf = 0.5f * std::abs(px - armInner);
+                obj.uModel = Mat4::TRS(
+                    xf.TableToStage({armCx, th - 0.022f, 0.0f}), yawQ,
+                    {armHalf, 0.010f, 0.016f});
+                DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
+                // Mordente superior fino sobre a borda do tampo (rente, sem invadir a area de jogo)
+                obj.uModel = Mat4::TRS(
+                    xf.TableToStage({sgn * (kTableHalfWidth + 0.5f * (kNetHalfWidth - kTableHalfWidth)), th + 0.004f, 0.0f}), yawQ,
+                    {0.5f * (kNetHalfWidth - kTableHalfWidth), 0.004f, 0.016f});
+                DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
+                // Bloco vertical da garra na face lateral da mesa
+                obj.uModel = Mat4::TRS(
+                    xf.TableToStage({sgn * (kTableHalfWidth + 0.010f), th - 0.016f, 0.0f}), yawQ,
+                    {0.010f, 0.020f, 0.018f});
+                DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
+            }
         }
         obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
 
@@ -1057,12 +1105,6 @@ struct Renderer::Impl {
         const Mat4 aiPaddleModel = Mat4::TRS(scene.aiPaddleStage.pos, scene.aiPaddleStage.rot);
         const uint32_t oppIdx = std::min<uint32_t>(static_cast<uint32_t>(scene.opponent), 3u);
         const OpponentMeshes& oppMesh = opponents[oppIdx];
-        const Vec4 auraCol = isSuperhot
-            ? Vec4{0.98f, 0.30f, 0.08f, 1.0f}
-            : GetOpponentAuraColor(scene.opponent);
-        const float auraFactor = (scene.visualPreset == VisualPreset::TournamentClean)
-            ? scene.aiAuraIntensity * 0.5f
-            : scene.aiAuraIntensity;
         ObjectUboData oppObj{};
 
         if (!scene.hideOpponent) {
@@ -1071,23 +1113,13 @@ struct Renderer::Impl {
             Mat4 oppRootModel = Mat4::Identity();
             BuildOpponentJointMats(scene, timeSec, oppObj, oppRootModel);
 
+            // Manequim SUPERHOT sem rosto (matType 8): cor solida por oponente vinda da cor de
+            // vertice; sem rim/aura colorido, sem olhos/oculos/placa de peito, em todos os presets.
             oppObj.uModel = oppRootModel;
-            oppObj.uMaterialParams = {3.0f, 0.25f + auraFactor * 0.75f, 0.0f, 0.0f};
-            oppObj.uAccentColor = auraCol;
+            oppObj.uMaterialParams = {8.0f, 0.0f, 0.0f, 0.0f};
+            oppObj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
             oppObj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
             DrawMeshToon(sh, oppMesh.body, oppObj, true, viewIndex);
-
-            if (scene.opponent == OpponentId::Peco) {
-                oppObj.uMaterialParams = {3.0f, 0.2f + auraFactor * 0.5f, -1.0f, 0.0f};
-                oppObj.uAccentColor = {1.0f, 0.82f, 0.40f, 1.0f};
-                DrawMeshToon(sh, oppMesh.chest, oppObj, true, viewIndex);
-            }
-
-            if (!isSuperhot) {
-                oppObj.uMaterialParams = {5.0f, 0.0f, 0.0f, auraFactor * 0.85f};
-                oppObj.uAccentColor = auraCol;
-                DrawMeshToon(sh, oppMesh.eyes, oppObj, true, viewIndex);
-            }
         }
 
         // 1e-targets. Objetos Quebraveis (TargetSmash: Bottle, Vase, GlassPane, Bullseye)
@@ -1116,6 +1148,36 @@ struct Renderer::Impl {
                 outTint = {t.color.x, t.color.y, t.color.z, 1.0f};
                 outBobY = std::sin(t.bobPhase + timeSec * 2.0f) * 0.016f;
                 break;
+            case TargetKind::Can:
+                outMesh = &canMesh;
+                outMatType = 0.0f;
+                outGlassBoost = 0.0f;
+                outTint = {t.color.x, t.color.y, t.color.z, 1.0f};
+                break;
+            case TargetKind::Balloon:
+                outMesh = &balloonMesh;
+                outMatType = 0.0f;
+                outGlassBoost = 0.0f;
+                outTint = {t.color.x, t.color.y, t.color.z, 1.0f};
+                break;
+            case TargetKind::WineGlass:
+                outMesh = &wineGlassMesh;
+                outMatType = 3.0f;
+                outGlassBoost = 0.60f;
+                outTint = {t.color.x, t.color.y, t.color.z, 1.0f};
+                break;
+            case TargetKind::LightBulb:
+                outMesh = &lightBulbMesh;
+                outMatType = 3.0f;
+                outGlassBoost = 0.85f; // brilho quente de lampada acesa
+                outTint = {1.0f, 0.96f, 0.78f, 1.0f};
+                break;
+            case TargetKind::Watermelon:
+                outMesh = &watermelonMesh;
+                outMatType = 0.0f;
+                outGlassBoost = 0.0f;
+                outTint = {1.0f, 1.0f, 1.0f, 1.0f};
+                break;
             case TargetKind::Bullseye:
             default:
                 outMesh = &bullseyeMesh;
@@ -1142,13 +1204,29 @@ struct Renderer::Impl {
                 std::max(0.005f, t.halfExtents.y),
                 std::max(0.005f, t.halfExtents.z)
             };
-            obj.uModel = Mat4::TRS({t.posStage.x, t.posStage.y + bobY, t.posStage.z}, tableYawRot, scale);
+            const Quat targetRot = tableYawRot * Quat::FromAxisAngle({0.0f, 0.0f, 1.0f}, t.tiltRad);
+            const Vec3 tPos{t.posStage.x, t.posStage.y + bobY, t.posStage.z};
+            obj.uModel = Mat4::TRS(tPos, targetRot, scale);
             obj.uMaterialParams = {matType, (matType > 2.5f) ? 0.65f : 0.25f, 0.0f, glassBoost};
             obj.uAccentColor = isSuperhot
                 ? Vec4{1.00f, 0.682f, 0.098f, 1.0f}
                 : Vec4{1.00f, 0.92f, 0.72f, 1.0f};
             obj.uBaseTint = tint;
             DrawMeshToon(sh, *mesh, obj, false, viewIndex);
+
+            // Fio: lampada pendurada (sobe ate o pivo) ou barbante do balao (desce)
+            if (t.cordLen > 0.0f) {
+                const float dirSign = (t.kind == TargetKind::LightBulb) ? 1.0f : -1.0f;
+                const Quat cordRot = (t.kind == TargetKind::LightBulb) ? targetRot : tableYawRot;
+                const Vec3 up = cordRot.RotateVec({0.0f, dirSign, 0.0f});
+                const Vec3 start = tPos + targetRot.RotateVec({0.0f, dirSign * t.halfExtents.y, 0.0f});
+                const Vec3 mid = start + up * (0.5f * t.cordLen);
+                obj.uModel = Mat4::TRS(mid, cordRot, {0.0028f, 0.5f * t.cordLen, 0.0028f});
+                obj.uMaterialParams = {0.0f, 0.10f, 0.0f, 0.0f};
+                obj.uBaseTint = (t.kind == TargetKind::LightBulb) ? Vec4{0.12f, 0.12f, 0.13f, 1.0f}
+                                                                   : Vec4{0.92f, 0.92f, 0.92f, 1.0f};
+                DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
+            }
         }
         obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
 
@@ -1263,14 +1341,8 @@ struct Renderer::Impl {
             }
         }
 
-        // 4a. Aura de energia do oponente (matType = 7) - antes da rede para nao sobrepor a fita
-        if (!scene.hideOpponent && auraFactor > 0.12f) {
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE); // Aditivo suave para aura
-            oppObj.uMaterialParams = {7.0f, 0.0f, 0.0f, auraFactor};
-            oppObj.uAccentColor = {auraCol.x, auraCol.y, auraCol.z, Clamp(auraFactor * 0.55f, 0.0f, 0.70f)};
-            DrawMeshToon(sh, oppMesh.aura, oppObj, true, viewIndex);
-            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        }
+        // (Aura aditiva do oponente removida: as "linhas azul-claras" ao redor do personagem
+        //  eram a casca de aura + rim ciano, confundidas com visualizacao de colisao.)
 
         // 4a-sunbeams. Feixes volumetricos de sol no ar pelas janelas (apenas YuasaInk)
         if (isYuasa && sunbeamMesh.vao && sunbeamMesh.indexCount > 0) {
@@ -1300,6 +1372,20 @@ struct Renderer::Impl {
             if (!sh.multiview && sh.net.uViewIndex >= 0) glUniform1i(sh.net.uViewIndex, viewIndex);
             if (sh.uNetColor >= 0) {
                 glUniform4f(sh.uNetColor, tokens.netColor.x, tokens.netColor.y, tokens.netColor.z, tokens.netColor.w);
+            }
+            const uint32_t holeCount = std::min<uint32_t>(scene.netHoleCount, 4u);
+            if (sh.uNetSize >= 0) {
+                glUniform4f(sh.uNetSize, 2.0f * kNetHalfWidth, kNetHeight, static_cast<float>(holeCount), 0.0f);
+            }
+            if (sh.uNetHoles >= 0 && holeCount > 0u) {
+                GLfloat holes[16]{};
+                for (uint32_t h = 0; h < holeCount; ++h) {
+                    holes[h * 4 + 0] = scene.netHoles[h].x;
+                    holes[h * 4 + 1] = scene.netHoles[h].y;
+                    holes[h * 4 + 2] = scene.netHoles[h].z;
+                    holes[h * 4 + 3] = scene.netHoles[h].w;
+                }
+                glUniform4fv(sh.uNetHoles, 4, holes);
             }
             BindVaoCached(netMesh.vao);
             glDrawElements(GL_TRIANGLES, netMesh.indexCount, GL_UNSIGNED_SHORT, nullptr);
@@ -1336,6 +1422,43 @@ struct Renderer::Impl {
                                             {serveRadius, 1.0f, serveRadius});
                 serveInst.color = serveColor;
                 serveInst.progress = pulse;
+            }
+
+            // VORTICE DE VENTO DO SPIN: aneis com laminas de ar girando no plano equatorial do spin
+            // (perpendicular ao eixo de rotacao), acompanhando a bola achatada em slices/topspins fortes
+            if (scene.ballStage.active && !scene.ballStage.heldForServe) {
+                const float spinMag = Length(scene.ballStage.spinRadPerSec);
+                const float sLin = Clamp((spinMag - 110.0f) / 260.0f, 0.0f, 1.0f);
+                const float swirl = sLin * sLin * (3.0f - 2.0f * sLin);
+                if (swirl > 0.04f) {
+                    const Vec3 axis = scene.ballStage.spinRadPerSec / spinMag;
+                    const Quat alignQ = QuatFromNormalY(axis);
+                    // Fase das laminas: gira no sentido do spin (velocidade visual limitada p/ nao aliasar)
+                    const float phaseRate = std::min(spinMag * 0.08f, 22.0f);
+                    // TORNADO VERDE: vento esmeralda/neon girando muito rapido em volta da bola; quanto mais
+                    // spin, mais forte o verde e mais aneis empilhados ao longo do eixo (funil de vento)
+                    const float pulse = 0.85f + 0.15f * std::sin(timeSec * 23.0f);
+                    const Vec4 windColor{0.25f + 0.25f * swirl, 1.00f, 0.45f + 0.10f * swirl,
+                                         (0.42f + 0.40f * swirl) * swirl * pulse};
+                    // {raio, deslocamento no eixo (em raios da bola), sentido/velocidade}
+                    const float rings[6][3] = {
+                        {2.2f, 0.0f, 1.00f}, {3.0f, 0.0f, -0.80f}, {3.9f, 0.0f, 0.55f},
+                        {1.8f, 1.6f, 1.30f}, {1.8f, -1.6f, -1.30f}, {4.8f, 0.0f, 0.35f}};
+                    const int ringCount = (swirl > 0.55f) ? 6 : ((swirl > 0.25f) ? 5 : 3);
+                    for (int k = 0; k < ringCount; ++k) {
+                        if (activeSparks >= shockwaveInstances.size()) break;
+                        const float ang = timeSec * phaseRate * rings[k][2] + static_cast<float>(k) * 1.1f;
+                        const Quat q = alignQ * Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, ang);
+                        const float r = kBallRadius * rings[k][0] *
+                                        (1.0f + 0.12f * std::sin(timeSec * 11.0f + static_cast<float>(k) * 1.7f));
+                        const Vec3 c = scene.ballStage.pos + axis * (kBallRadius * rings[k][1]);
+                        ShockwaveInstance& w = shockwaveInstances[activeSparks++];
+                        w.model = Mat4::TRS(c, q, {r, 1.0f, r});
+                        const float fade = 1.0f - 0.13f * static_cast<float>(k);
+                        w.color = {windColor.x, windColor.y, windColor.z, windColor.w * fade};
+                        w.progress = 0.28f + 0.09f * static_cast<float>(k);
+                    }
+                }
             }
 
             if (activeSparks > 0) {
@@ -1520,6 +1643,55 @@ struct Renderer::Impl {
             glDisable(GL_CULL_FACE);
         }
 
+        // 4d-rewind. Bolinhas fantasma do REBOBINAR: o caminho da bola em "quadros" espacados, afinando
+        // em cone ate o ponto onde o tempo vai congelar (holograma ciano translucido + halo aditivo)
+        if (scene.rewindGhostCount > 0u && ballMesh.vao && ballMesh.indexCount > 0) {
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glDepthMask(GL_FALSE);
+            glEnable(GL_CULL_FACE);
+            glCullFace(GL_BACK);
+            const uint32_t gCount = std::min<uint32_t>(scene.rewindGhostCount, SceneRenderState::kMaxRewindGhosts);
+            const float pulse = 0.85f + 0.15f * std::sin(timeSec * 10.0f);
+            for (int pass = 0; pass < 2; ++pass) {
+                glBlendFunc(GL_SRC_ALPHA, pass == 0 ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE);
+                for (uint32_t i = 0; i < gCount; ++i) {
+                    const Vec4& g = scene.rewindGhosts[i];
+                    const float s = Clamp(g.w, 0.2f, 1.0f);
+                    const float a = (0.25f + 0.55f * s) * pulse; // as do fim do cone ficam mais apagadas
+                    const bool isTarget = (i + 1u == gCount);
+                    ObjectUboData go{};
+                    go.uModel = Mat4::TRS({g.x, g.y, g.z}, Quat::Identity(), {s, s, s});
+                    if (pass == 0) {
+                        go.uMaterialParams = {3.0f, 0.95f, 0.0f, 0.65f};
+                        go.uAccentColor = {0.80f, 1.00f, 1.00f, 1.0f};
+                        go.uBaseTint = isTarget ? Vec4{1.00f, 1.00f, 1.00f, 0.70f * pulse}
+                                                : Vec4{0.30f, 0.92f, 1.00f, a * 0.65f};
+                    } else {
+                        go.uMaterialParams = {7.0f, 0.95f, 0.0f, 0.65f};
+                        go.uAccentColor = {0.75f, 1.00f, 1.00f, (isTarget ? 0.85f : 0.55f * s) * pulse};
+                    }
+                    DrawMeshToon(sh, ballMesh, go, false, viewIndex);
+                }
+            }
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glDisable(GL_CULL_FACE);
+        }
+
+        // 4d-drop. BREAK GLASS: marcador do ponto de queda travado (bola fantasma ambar pulsando)
+        if (scene.glassDropAnchor.w > 0.5f && ballMesh.vao && ballMesh.indexCount > 0) {
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            glDepthMask(GL_FALSE);
+            const float pulse = 0.65f + 0.35f * std::sin(timeSec * 6.0f);
+            ObjectUboData dm{};
+            const float sc = 1.25f + 0.25f * pulse;
+            dm.uModel = Mat4::TRS({scene.glassDropAnchor.x, scene.glassDropAnchor.y, scene.glassDropAnchor.z},
+                                  Quat::Identity(), {sc, sc, sc});
+            dm.uMaterialParams = {7.0f, 0.95f, 0.0f, 0.65f};
+            dm.uAccentColor = {1.00f, 0.72f, 0.18f, 0.55f * pulse};
+            DrawMeshToon(sh, ballMesh, dm, false, viewIndex);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
+
         // 4e. UI 3D Diegetica (Paineis, Texto & Raio Laser)
         glDepthFunc(GL_LEQUAL);
         if (uiList.quadCount > 0) {
@@ -1549,7 +1721,11 @@ struct Renderer::Impl {
             glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(qCount));
         }
 
-        if (uiList.lineCount > 0) {
+        // 4e-lines + 4e-traj. Raios laser da UI + Preview de Trajetoria 3D ("Linha de Mira" no
+        // Time Slow / Hero Time) num unico upload + draw instanciado (mesmo shader/estado, mesma
+        // ordem de desenho). Evita sobrescrever o VBO de instancias ja consumido no mesmo frame
+        // (ghosting/stall do driver em TBDR) e economiza 1 draw call.
+        {
             const uint32_t lCount = std::min<uint32_t>(uiList.lineCount, kMaxUiLines);
             for (uint32_t i = 0; i < lCount; ++i) {
                 const UiLine& l = uiList.lines[i];
@@ -1558,46 +1734,46 @@ struct Renderer::Impl {
                 inst.endPad = {l.endStage.x, l.endStage.y, l.endStage.z, 0.0f};
                 inst.color = l.color;
             }
-            glBindBuffer(GL_ARRAY_BUFFER, uiLineInstVbo);
-            glBufferSubData(GL_ARRAY_BUFFER, 0,
-                            static_cast<GLsizeiptr>(lCount * sizeof(UiLineInstance)),
-                            uiLineInstances.data());
 
-            UseProgramCached(sh.uiLine.id);
-            if (!sh.multiview && sh.uiLine.uViewIndex >= 0) {
-                glUniform1i(sh.uiLine.uViewIndex, viewIndex);
+            uint32_t segCount = 0;
+            if (scene.trajectoryPreviewCount >= 2) {
+                const uint32_t ptCount = std::min<uint32_t>(scene.trajectoryPreviewCount, kMaxPreviewPoints);
+                segCount = std::min<uint32_t>(ptCount - 1, kMaxUiLines);
+                const Vec4 baseCol = scene.rewindPlaying
+                    ? Vec4{0.40f, 0.95f, 1.0f, 0.42f}          // REWIND: funil ciano translucido da trajetoria
+                    : (scene.heroTimeActive
+                        ? Vec4{1.0f, 0.78f, 0.15f, 0.98f}
+                        : Vec4{0.10f, 0.95f, 1.0f, 0.95f});
+                for (uint32_t i = 0; i < segCount; ++i) {
+                    const float fade = scene.rewindPlaying
+                        ? (0.55f + 0.45f * (1.0f - static_cast<float>(i) / static_cast<float>(segCount)))
+                        : 1.0f - (static_cast<float>(i) / static_cast<float>(segCount)) * 0.65f;
+                    const Vec3& p0 = scene.trajectoryPreviewStage[i];
+                    const Vec3& p1 = scene.trajectoryPreviewStage[i + 1];
+                    UiLineInstance& inst = uiLineInstances[lCount + i];
+                    // REWIND: tubo largo na bola afinando ate o ponto de congelamento (funil)
+                    const float tf = static_cast<float>(i) / static_cast<float>(std::max<uint32_t>(segCount, 1u));
+                    const float rad = scene.rewindPlaying ? (0.017f - 0.013f * tf) : 0.0045f;
+                    inst.startRad = {p0.x, p0.y, p0.z, rad};
+                    inst.endPad = {p1.x, p1.y, p1.z, 0.0f};
+                    inst.color = {baseCol.x, baseCol.y, baseCol.z, baseCol.w * fade};
+                }
             }
-            BindVaoCached(uiLineVao);
-            glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(lCount));
-        }
 
-        // 4e-traj. Preview de Trajetoria 3D ("Linha de Mira" no Time Slow / Hero Time)
-        if (scene.trajectoryPreviewCount >= 2) {
-            const uint32_t ptCount = std::min<uint32_t>(scene.trajectoryPreviewCount, kMaxPreviewPoints);
-            const uint32_t segCount = std::min<uint32_t>(ptCount - 1, kMaxUiLines);
-            const Vec4 baseCol = scene.heroTimeActive
-                ? Vec4{1.0f, 0.78f, 0.15f, 0.98f}
-                : Vec4{0.10f, 0.95f, 1.0f, 0.95f};
-            for (uint32_t i = 0; i < segCount; ++i) {
-                const float fade = 1.0f - (static_cast<float>(i) / static_cast<float>(segCount)) * 0.65f;
-                const Vec3& p0 = scene.trajectoryPreviewStage[i];
-                const Vec3& p1 = scene.trajectoryPreviewStage[i + 1];
-                UiLineInstance& inst = uiLineInstances[i];
-                inst.startRad = {p0.x, p0.y, p0.z, 0.0045f};
-                inst.endPad = {p1.x, p1.y, p1.z, 0.0f};
-                inst.color = {baseCol.x, baseCol.y, baseCol.z, baseCol.w * fade};
-            }
-            glBindBuffer(GL_ARRAY_BUFFER, uiLineInstVbo);
-            glBufferSubData(GL_ARRAY_BUFFER, 0,
-                            static_cast<GLsizeiptr>(segCount * sizeof(UiLineInstance)),
-                            uiLineInstances.data());
+            const uint32_t totalLines = lCount + segCount;
+            if (totalLines > 0) {
+                glBindBuffer(GL_ARRAY_BUFFER, uiLineInstVbo);
+                glBufferSubData(GL_ARRAY_BUFFER, 0,
+                                static_cast<GLsizeiptr>(totalLines * sizeof(UiLineInstance)),
+                                uiLineInstances.data());
 
-            UseProgramCached(sh.uiLine.id);
-            if (!sh.multiview && sh.uiLine.uViewIndex >= 0) {
-                glUniform1i(sh.uiLine.uViewIndex, viewIndex);
+                UseProgramCached(sh.uiLine.id);
+                if (!sh.multiview && sh.uiLine.uViewIndex >= 0) {
+                    glUniform1i(sh.uiLine.uViewIndex, viewIndex);
+                }
+                BindVaoCached(uiLineVao);
+                glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(totalLines));
             }
-            BindVaoCached(uiLineVao);
-            glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(segCount));
         }
 
         // 4e-fire. Blazing Fireball 3D Aura + Cauda em Cometa (Additive Blending)
@@ -1751,14 +1927,16 @@ bool Renderer::Initialize(const XrCapabilities& caps) {
     impl_->vaseMesh = UploadMesh(MeshBuilder::CreateVaseMesh());
     impl_->glassPaneMesh = UploadMesh(MeshBuilder::CreateGlassPaneMesh());
     impl_->bullseyeMesh = UploadMesh(MeshBuilder::CreateBullseyeMesh());
+    impl_->canMesh = UploadMesh(MeshBuilder::CreateCanMesh());
+    impl_->balloonMesh = UploadMesh(MeshBuilder::CreateBalloonMesh());
+    impl_->wineGlassMesh = UploadMesh(MeshBuilder::CreateWineGlassMesh());
+    impl_->lightBulbMesh = UploadMesh(MeshBuilder::CreateLightBulbMesh());
+    impl_->watermelonMesh = UploadMesh(MeshBuilder::CreateWatermelonMesh());
     impl_->shardMesh = UploadMesh(MeshBuilder::CreateShardMesh());
 
     for (uint8_t i = 0; i < 4; ++i) {
         const auto id = static_cast<OpponentId>(i);
         impl_->opponents[i].body = UploadMesh(MeshBuilder::CreateOpponentBody(id));
-        impl_->opponents[i].chest = UploadMesh(MeshBuilder::CreateOpponentChestPlate(id));
-        impl_->opponents[i].eyes = UploadMesh(MeshBuilder::CreateOpponentEyesOrGlasses(id));
-        impl_->opponents[i].aura = UploadMesh(MeshBuilder::CreateOpponentAuraShell(id));
     }
 
     // Ribbon VAO/VBO dinamico
@@ -2035,7 +2213,9 @@ void Renderer::RenderFrame(const FrameRenderTarget& target,
     for (uint8_t eye = 0; eye < 2; ++eye) {
         const GLuint colorTex = target.isMultiview ? target.glColorTexArray : target.glColorTexEye[eye];
         if (!colorTex) continue;
-        const GLuint fbo = impl_->GetOrCreateFbo(colorTex, eye, false, target.msaaSamples);
+        // Se o swapchain e um array multiview mas os shaders multiview falharam, renderiza por camada.
+        const GLuint fbo = impl_->GetOrCreateFbo(colorTex, eye, false, target.msaaSamples,
+                                                 target.isMultiview);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
         impl_->RenderScenePass(impl_->spShaders, target, scene, uiList, tokens, timeSec, eye);
         glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &depthAttachment);

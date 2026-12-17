@@ -48,6 +48,11 @@ MeshData CreateBottleMesh();
 MeshData CreateVaseMesh();
 MeshData CreateGlassPaneMesh();
 MeshData CreateBullseyeMesh();
+MeshData CreateCanMesh();
+MeshData CreateBalloonMesh();
+MeshData CreateWineGlassMesh();
+MeshData CreateLightBulbMesh();
+MeshData CreateWatermelonMesh();
 MeshData CreateShardMesh();
 
 // Calcula normais suavizadas por posicao para Inverted-Hull sem rachaduras
