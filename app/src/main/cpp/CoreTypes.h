@@ -692,6 +692,9 @@ struct SceneRenderState {
     PaddleState playerPaddleStage{};
     PaddleState playerOffhandPaddleStage{};
     bool playerOffhandPaddleActive = false;
+    PaddleState replayGhostPaddleStage{};
+    bool replayGhostPaddleVisible = false;
+    bool replayGhostHeroFire = false;
     PaddleState aiPaddleStage{};
     Vec3 offhandPosStage{};
     Quat offhandRotStage = Quat::Identity();

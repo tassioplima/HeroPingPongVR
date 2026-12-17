@@ -70,6 +70,8 @@ private:
         Vec3 ballVelTable{};
         Vec3 aiPaddlePosTable{};
         Quat aiPaddleRotTable = Quat::Identity();
+        Vec3 playerPaddlePosTable{};
+        Quat playerPaddleRotTable = Quat::Identity();
         float dtSec = 1.0f / 90.0f;
     };
     static constexpr uint32_t kReplayCapacity = 240; // ~3s a 4s de rally
@@ -81,6 +83,7 @@ private:
     float replayElapsedSec_ = 0.0f;
     bool autoReplayPending_ = false;
     float autoReplayDelaySec_ = 0.0f;
+    uint32_t pointsSinceAutoReplay_ = 3;
     char autoReplayBanner_[64]{};
     char preReplayBanner_[64]{};
 

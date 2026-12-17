@@ -259,6 +259,7 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
     replayElapsedSec_ = 0.0f;
     autoReplayPending_ = false;
     autoReplayDelaySec_ = 0.0f;
+    pointsSinceAutoReplay_ = 3;
     if (modeChanged) {
         replayWriteIdx_ = 0;
         replayCount_ = 0;
@@ -392,15 +393,18 @@ void GameLogic::AwardPoint(MatchSide winner, const char* reason, const GameSetti
     }
 
     // Avalia se o rally encerrado foi um HIGHLIGHT EPICO para disparo de Auto-Replay 3D
+    pointsSinceAutoReplay_++;
     const uint16_t endedRally = match_.currentRally;
     const bool allowAutoReplayMode =
         IsMatchRulesMode(match_.mode) || (match_.mode == GameMode::EndlessRally);
     if (s.autoHighlightReplay && allowAutoReplayMode && replayCount_ >= 18) {
-        const bool epicRally = (endedRally >= 4);
-        const bool epicSmash = (endedRally >= 2 && match_.lastShotKmh >= 82.0f);
-        const bool epicHero = (endedRally >= 2 && match_.heroTimeActive);
+        const bool epicRally = (endedRally >= 8);
+        const bool epicSmash = (endedRally >= 4 && match_.lastShotKmh >= 108.0f);
+        const bool epicHero = (endedRally >= 3 && (match_.heroTimeActive || ball_.onFire));
         const bool epicRecord = (endedRally >= 2 && match_.recordCalloutTimerSec >= 4.0f);
-        if (epicRally || epicSmash || epicHero || epicRecord) {
+        const bool cooldownOk = (pointsSinceAutoReplay_ >= 3) || epicRecord;
+        if (cooldownOk && (epicRally || epicSmash || epicHero || epicRecord)) {
+            pointsSinceAutoReplay_ = 0;
             autoReplayPending_ = true;
             autoReplayDelaySec_ = 0.55f;
             if (epicHero) {
@@ -1695,6 +1699,8 @@ void GameLogic::Update(
             rf.ballVelTable = ball_.vel;
             rf.aiPaddlePosTable = aiPaddleCurr_.pos;
             rf.aiPaddleRotTable = aiPaddleCurr_.rot;
+            rf.playerPaddlePosTable = playerPaddleCurr_.pos;
+            rf.playerPaddleRotTable = playerPaddleCurr_.rot;
             rf.dtSec = simDt;
             replayBuf_[replayWriteIdx_] = rf;
             gReplayFireBuf[replayWriteIdx_] = {ball_.onFire, ball_.fireIntensity};
@@ -1836,6 +1842,8 @@ void GameLogic::Update(
         const Vec3 ballVelTable = Lerp(f0.ballVelTable, f1.ballVelTable, alpha);
         const Vec3 aiPosTable = Lerp(f0.aiPaddlePosTable, f1.aiPaddlePosTable, alpha);
         const Quat aiRotTable = Quat::Slerp(f0.aiPaddleRotTable, f1.aiPaddleRotTable, alpha);
+        const Vec3 playerPosTable = Lerp(f0.playerPaddlePosTable, f1.playerPaddlePosTable, alpha);
+        const Quat playerRotTable = Quat::Slerp(f0.playerPaddleRotTable, f1.playerPaddleRotTable, alpha);
 
         const ReplayFireState& fs0 = gReplayFireBuf[ring0];
         const ReplayFireState& fs1 = gReplayFireBuf[ring1];
@@ -1857,6 +1865,14 @@ void GameLogic::Update(
         outScene.aiPaddleStage.linearVel = {};
         outScene.aiPaddleStage.angularVel = {};
 
+        outScene.replayGhostPaddleStage = playerPaddleCurr_;
+        outScene.replayGhostPaddleStage.pos = tableTransform_.TableToStage(playerPosTable);
+        outScene.replayGhostPaddleStage.rot = tableTransform_.TableToStageRot(playerRotTable);
+        outScene.replayGhostPaddleStage.linearVel = {};
+        outScene.replayGhostPaddleStage.angularVel = {};
+        outScene.replayGhostPaddleVisible = true;
+        outScene.replayGhostHeroFire = outScene.ballStage.onFire;
+
         const uint32_t availHistory = i0 + 1u;
         const uint32_t histCount = std::min<uint32_t>(availHistory, kMaxTrailPoints - 1u);
         const uint32_t firstHist = availHistory - histCount;
@@ -1876,6 +1892,8 @@ void GameLogic::Update(
         match_.currentBallKmh = Length(ballVelTable) * 3.6f;
         SetBanner(match_, "REPLAY 0.3X - PRESS A TO SKIP");
     } else {
+        outScene.replayGhostPaddleVisible = false;
+        outScene.replayGhostHeroFire = false;
         outScene.ballStage = ball_;
         outScene.ballStage.pos = tableTransform_.TableToStage(ball_.pos);
         outScene.ballStage.vel = tableTransform_.TableToStageDir(ball_.vel);

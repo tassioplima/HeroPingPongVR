@@ -1394,6 +1394,50 @@ struct Renderer::Impl {
             }
         }
 
+        // 4d-ghost. Raquete em Modo Fantasma durante o Replay 3D
+        if (scene.replayGhostPaddleVisible) {
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glDepthMask(GL_FALSE);
+            glEnable(GL_CULL_FACE);
+            glCullFace(GL_BACK);
+
+            const float pulse = 0.88f + 0.12f * std::sin(timeSec * 8.0f);
+            const Vec4 ghostBase = scene.replayGhostHeroFire
+                ? Vec4{1.00f, 0.62f, 0.14f, 0.42f * pulse}
+                : Vec4{0.22f, 0.90f, 1.00f, 0.36f * pulse};
+            const Vec4 ghostRim = scene.replayGhostHeroFire
+                ? Vec4{1.00f, 0.92f, 0.45f, 1.0f}
+                : Vec4{0.72f, 1.00f, 1.00f, 1.0f};
+            const float rimStrength = scene.replayGhostHeroFire ? 1.35f : 0.95f;
+            const float emissive = scene.replayGhostHeroFire ? 1.15f : 0.65f; // > 0.1 ativa matType 3 translucido (isGlassObj)
+
+            ObjectUboData ghostObj{};
+            ghostObj.uModel = Mat4::TRS(
+                scene.replayGhostPaddleStage.pos,
+                scene.replayGhostPaddleStage.rot,
+                {1.0f, 1.0f, 1.0f});
+
+            // Pass 1: Corpo cristalino translucido (matType 3 + isGlassObj propaga uBaseTint.a para fragColor.a)
+            ghostObj.uMaterialParams = {3.0f, rimStrength, 0.0f, emissive};
+            ghostObj.uAccentColor = ghostRim;
+            ghostObj.uBaseTint = ghostBase;
+            DrawMeshToon(sh, paddleBladeMesh, ghostObj, false, viewIndex);
+            DrawMeshToon(sh, paddleHandleMesh, ghostObj, false, viewIndex);
+
+            // Pass 2: Halo Fresnel + onda espectral aditiva (matType 7, contorno limpo independente de vColor)
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            ghostObj.uMaterialParams = {7.0f, rimStrength, 0.0f, emissive};
+            ghostObj.uAccentColor = {
+                ghostRim.x, ghostRim.y, ghostRim.z,
+                (scene.replayGhostHeroFire ? 0.78f : 0.62f) * pulse
+            };
+            DrawMeshToon(sh, paddleBladeMesh, ghostObj, false, viewIndex);
+            DrawMeshToon(sh, paddleHandleMesh, ghostObj, false, viewIndex);
+
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glDisable(GL_CULL_FACE);
+        }
+
         // 4e. UI 3D Diegetica (Paineis, Texto & Raio Laser)
         glDepthFunc(GL_LEQUAL);
         if (uiList.quadCount > 0) {
