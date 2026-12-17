@@ -427,6 +427,8 @@ struct GameSettings {
     // Audio & Haptica
     float masterVolume = 0.85f;              // [0.0, 1.0]
     float sfxVolume = 0.90f;                 // [0.0, 1.0]
+    float musicVolume = 0.55f;               // [0.0, 1.0]
+    bool musicEnabled = true;
     bool muteAudio = false;
     bool hapticsEnabled = true;
 

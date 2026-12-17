@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "AdaptiveMusicSynth.h"
 
 #include <aaudio/AAudio.h>
 #include <algorithm>
@@ -465,15 +466,51 @@ struct AudioEngine::Impl {
     // Controles de mix e estado atômicos (zero lock no audio thread)
     std::atomic<float> masterVolume{0.85f};
     std::atomic<float> sfxVolume{0.90f};
+    std::atomic<float> musicVolume{0.55f};
+    std::atomic<bool> musicEnabled{true};
     std::atomic<bool> muted{false};
     std::atomic<bool> paused{false};
     std::atomic<bool> streamLost{false};
+    std::atomic<uint64_t> packedMusicContext{1ull}; // Bit 0 = inMenu = true na inicialização
     std::chrono::steady_clock::time_point lastReopenAttempt{};
     bool hasReopenAttempt = false;
 
-    // Pool fixo de 16 vozes (acessado exclusivamente pelo audio thread após Initialize)
+    static_assert(std::atomic<uint64_t>::is_always_lock_free,
+                  "packedMusicContext must be lock-free");
+
+    // Pool fixo de 16 vozes + sintetizador musical adaptativo (acesso exclusivo do audio thread)
     std::array<Voice, kMaxVoices> voices{};
     uint32_t seedCounter = 0x517CC1B7u;
+    MusicSynthEngine musicSynth{};
+    float sfxEnv = 0.0f;
+    float smoothSfxGain = 0.0f;
+    float smoothMusicGain = 0.0f;
+    float envAttackCoeff = 0.01f;
+    float envReleaseCoeff = 0.99985f;
+    float gainSmoothCoeff = 0.002f;
+    bool musicInitialized = false;
+    float lastMusicSampleRate = 0.0f;
+
+    void ConfigureDspRates() {
+        const float sr = std::max(8000.0f, sampleRate);
+        envAttackCoeff = 1.0f - std::exp(-1.0f / (0.002f * sr));
+        envReleaseCoeff = std::exp(-1.0f / (0.140f * sr));
+        gainSmoothCoeff = 1.0f - std::exp(-1.0f / (0.010f * sr));
+        if (!musicInitialized || std::fabs(sr - lastMusicSampleRate) > 1.0f) {
+            musicSynth.Initialize(sr);
+            musicInitialized = true;
+            lastMusicSampleRate = sr;
+        }
+    }
+
+    static MusicContext DecodeMusicContext(uint64_t packed) {
+        MusicContext ctx{};
+        ctx.inMenu = (packed & 1ull) != 0ull;
+        ctx.matchPoint = (packed & 2ull) != 0ull;
+        ctx.rallyCount = static_cast<uint16_t>((packed >> 16) & 0xFFFFull);
+        ctx.lastShotKmh = static_cast<float>((packed >> 32) & 0xFFFFull) * 0.01f;
+        return ctx;
+    }
 
     bool OpenAndStartStream();
     void CloseStream();
@@ -519,35 +556,75 @@ struct AudioEngine::Impl {
         // Drena a fila SPSC mesmo pausado para não acumular gatilhos antigos
         AudioTrigger trig{};
         const bool isPausedNow = self->paused.load(std::memory_order_acquire);
+        const float sfxDuckScale = Clamp(
+            SafeFinite(self->sfxVolume.load(std::memory_order_relaxed), 0.90f), 0.0f, 1.0f);
+
         while (self->PopTrigger(trig)) {
             if (!isPausedNow) {
                 Voice& v = self->AllocateVoice();
                 self->seedCounter += 0x9E3779B9u;
                 TriggerVoice(v, trig, self->sampleRate, self->seedCounter);
+
+                self->musicSynth.OnAudioTrigger(trig);
+
+                if (trig.cue == AudioCueType::PaddleHit) {
+                    self->sfxEnv = std::max(self->sfxEnv, 0.18f * sfxDuckScale);
+                } else if (trig.cue == AudioCueType::SmashImpact) {
+                    self->sfxEnv = std::max(self->sfxEnv, 0.48f * sfxDuckScale);
+                } else if (trig.cue == AudioCueType::PointWin ||
+                           trig.cue == AudioCueType::PointLose ||
+                           trig.cue == AudioCueType::MatchVictory) {
+                    self->sfxEnv = std::max(self->sfxEnv, 0.55f * sfxDuckScale);
+                }
             }
         }
 
-        const bool isMutedNow = self->muted.load(std::memory_order_relaxed);
-        const float master = self->masterVolume.load(std::memory_order_relaxed);
-        const float sfx = self->sfxVolume.load(std::memory_order_relaxed);
-        const float mixGain = (isPausedNow || isMutedNow) ? 0.0f : (master * sfx);
-
-        if (mixGain <= 1e-6f) {
+        if (isPausedNow) {
             std::memset(out, 0, static_cast<size_t>(numFrames) * kChannelCount * sizeof(float));
-            // Ainda avança as vozes silenciosamente para manter consistência temporal
-            if (!isPausedNow) {
-                for (int32_t f = 0; f < numFrames; ++f) {
-                    for (uint32_t i = 0; i < kMaxVoices; ++i) {
-                        if (self->voices[i].active) {
-                            (void)SynthesizeVoiceSample(self->voices[i]);
-                        }
+            return AAUDIO_CALLBACK_RESULT_CONTINUE;
+        }
+
+        const uint64_t packedCtx = self->packedMusicContext.load(std::memory_order_acquire);
+        self->musicSynth.SetContext(DecodeMusicContext(packedCtx));
+
+        const bool isMutedNow = self->muted.load(std::memory_order_relaxed);
+        const float master = Clamp(
+            SafeFinite(self->masterVolume.load(std::memory_order_relaxed), 0.85f), 0.0f, 1.0f);
+        const float sfx = sfxDuckScale;
+        const float musVol = Clamp(
+            SafeFinite(self->musicVolume.load(std::memory_order_relaxed), 0.55f), 0.0f, 1.0f);
+        const bool musEnabled = self->musicEnabled.load(std::memory_order_relaxed);
+
+        const float targetSfxGain = isMutedNow ? 0.0f : (master * sfx);
+        const float targetMusicGain = (isMutedNow || !musEnabled) ? 0.0f : (master * musVol * 0.42f);
+
+        const bool sfxSilent = (targetSfxGain <= 1e-5f && self->smoothSfxGain <= 1e-5f);
+        const bool musicSilent = (targetMusicGain <= 1e-5f && self->smoothMusicGain <= 1e-5f);
+
+        if (sfxSilent && musicSilent) {
+            self->smoothSfxGain = 0.0f;
+            self->smoothMusicGain = 0.0f;
+            self->sfxEnv = 0.0f;
+            std::memset(out, 0, static_cast<size_t>(numFrames) * kChannelCount * sizeof(float));
+            // Avança as vozes silenciosamente para manter consistência temporal
+            for (int32_t f = 0; f < numFrames; ++f) {
+                for (uint32_t i = 0; i < kMaxVoices; ++i) {
+                    if (self->voices[i].active) {
+                        (void)SynthesizeVoiceSample(self->voices[i]);
                     }
                 }
             }
             return AAUDIO_CALLBACK_RESULT_CONTINUE;
         }
 
+        const float atkC = self->envAttackCoeff;
+        const float relC = self->envReleaseCoeff;
+        const float gC = self->gainSmoothCoeff;
+
         for (int32_t f = 0; f < numFrames; ++f) {
+            self->smoothSfxGain += (targetSfxGain - self->smoothSfxGain) * gC;
+            self->smoothMusicGain += (targetMusicGain - self->smoothMusicGain) * gC;
+
             float accumL = 0.0f;
             float accumR = 0.0f;
 
@@ -559,9 +636,26 @@ struct AudioEngine::Impl {
                 accumR += s * v.gainR;
             }
 
+            const float sfxMag = std::max(std::fabs(accumL), std::fabs(accumR)) * sfx;
+            self->sfxEnv = (sfxMag > self->sfxEnv)
+                ? (self->sfxEnv + (sfxMag - self->sfxEnv) * atkC)
+                : dsp::FlushDenormal(self->sfxEnv * relC);
+
+            float musL = 0.0f;
+            float musR = 0.0f;
+            if (!musicSilent) {
+                self->musicSynth.ProcessSample(musL, musR);
+            }
+
+            const float duckGain = Clamp(1.0f - 0.55f * Clamp(self->sfxEnv, 0.0f, 1.0f), 0.38f, 1.0f);
+            const float finalL = dsp::SafeFinite(
+                accumL * self->smoothSfxGain + musL * self->smoothMusicGain * duckGain, 0.0f);
+            const float finalR = dsp::SafeFinite(
+                accumR * self->smoothSfxGain + musR * self->smoothMusicGain * duckGain, 0.0f);
+
             // Soft limiter (std::tanh) evita qualquer clipping digital
-            out[f * 2 + 0] = std::tanh(accumL * mixGain);
-            out[f * 2 + 1] = std::tanh(accumR * mixGain);
+            out[f * 2 + 0] = std::tanh(finalL);
+            out[f * 2 + 1] = std::tanh(finalR);
         }
 
         return AAUDIO_CALLBACK_RESULT_CONTINUE;
@@ -622,6 +716,7 @@ bool AudioEngine::Impl::OpenAndStartStream() {
         const int32_t actualRate = AAudioStream_getSampleRate(candidate);
         sampleRate = (actualRate > 8000) ? static_cast<float>(actualRate)
                                          : static_cast<float>(kRequestedSampleRate);
+        ConfigureDspRates();
 
         const int32_t framesPerBurst = AAudioStream_getFramesPerBurst(candidate);
         if (framesPerBurst > 0) {
@@ -708,13 +803,37 @@ void AudioEngine::SetPaused(bool paused) {
     }
 }
 
-void AudioEngine::UpdateMixSettings(float masterVolume, float sfxVolume, bool mute) {
+void AudioEngine::UpdateMixSettings(
+    float masterVolume,
+    float sfxVolume,
+    bool mute,
+    float musicVolume,
+    bool musicEnabled) {
     if (!impl_) return;
     impl_->masterVolume.store(Clamp(SafeFinite(masterVolume, 0.85f), 0.0f, 1.0f),
                               std::memory_order_relaxed);
     impl_->sfxVolume.store(Clamp(SafeFinite(sfxVolume, 0.90f), 0.0f, 1.0f),
                            std::memory_order_relaxed);
+    impl_->musicVolume.store(Clamp(SafeFinite(musicVolume, 0.55f), 0.0f, 1.0f),
+                             std::memory_order_relaxed);
+    impl_->musicEnabled.store(musicEnabled, std::memory_order_relaxed);
     impl_->muted.store(mute, std::memory_order_relaxed);
+}
+
+void AudioEngine::UpdateMusicContext(
+    bool inMenu,
+    uint16_t rallyCount,
+    bool matchPoint,
+    float lastShotKmh) {
+    if (!impl_) return;
+    const uint16_t speedX100 = static_cast<uint16_t>(
+        Clamp(SafeFinite(lastShotKmh, 0.0f), 0.0f, 300.0f) * 100.0f);
+    const uint64_t packed =
+        (inMenu ? 1ull : 0ull) |
+        (matchPoint ? 2ull : 0ull) |
+        (static_cast<uint64_t>(rallyCount) << 16) |
+        (static_cast<uint64_t>(speedX100) << 32);
+    impl_->packedMusicContext.store(packed, std::memory_order_release);
 }
 
 bool AudioEngine::EnqueueTrigger(const AudioTrigger& trigger) {

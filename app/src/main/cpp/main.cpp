@@ -130,7 +130,12 @@ void android_main(struct android_app* app) {
     vrUi.Initialize();
 
     // Aplicar configuracoes iniciais nos subsistemas (extensoes Quest ja aplicadas em XrEngine::Initialize + READY)
-    audio.UpdateMixSettings(settings.masterVolume, settings.sfxVolume, settings.muteAudio);
+    audio.UpdateMixSettings(
+        settings.masterVolume,
+        settings.sfxVolume,
+        settings.muteAudio,
+        settings.musicVolume,
+        settings.musicEnabled);
 
     hpp::FrameInput frameInput{};
     hpp::FrameRenderTarget renderTarget{};
@@ -250,7 +255,11 @@ void android_main(struct android_app* app) {
                 }
                 if (uiActions.settingsDirtyToSave) {
                     audio.UpdateMixSettings(
-                        settings.masterVolume, settings.sfxVolume, settings.muteAudio);
+                        settings.masterVolume,
+                        settings.sfxVolume,
+                        settings.muteAudio,
+                        settings.musicVolume,
+                        settings.musicEnabled);
                     hpp::SettingsStore::Save(internalDataPath, settings);
                 }
                 if (uiActions.emitHoverFeedback) {
@@ -297,6 +306,11 @@ void android_main(struct android_app* app) {
                 for (uint32_t i = 0; i < stepOut.audioTriggerCount; ++i) {
                     audio.EnqueueTrigger(stepOut.audioTriggers[i]);
                 }
+                audio.UpdateMusicContext(
+                    vrUi.IsMenuOpen(),
+                    matchState.currentRally,
+                    sceneState.matchPointDrama,
+                    matchState.lastShotKmh);
                 if (settings.hapticsEnabled) {
                     for (uint32_t i = 0; i < stepOut.hapticPulseCount; ++i) {
                         xr.ApplyHaptic(stepOut.hapticPulses[i]);

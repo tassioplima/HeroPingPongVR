@@ -157,6 +157,10 @@ void ApplyKeyValue(const std::string& key, const std::string& val, GameSettings&
         s.masterVolume = f;
     } else if (key == "sfxVolume" && ParseFloatStrict(val, f)) {
         s.sfxVolume = f;
+    } else if (key == "musicVolume" && ParseFloatStrict(val, f)) {
+        s.musicVolume = f;
+    } else if (key == "musicEnabled" && ParseBoolStrict(val, b)) {
+        s.musicEnabled = b;
     } else if (key == "muteAudio" && ParseBoolStrict(val, b)) {
         s.muteAudio = b;
     } else if (key == "hapticsEnabled" && ParseBoolStrict(val, b)) {
@@ -201,6 +205,7 @@ GameSettings SettingsStore::Sanitize(const GameSettings& raw) {
 
     out.masterVolume = SanitizeFloat(raw.masterVolume, def.masterVolume, 0.0f, 1.0f);
     out.sfxVolume = SanitizeFloat(raw.sfxVolume, def.sfxVolume, 0.0f, 1.0f);
+    out.musicVolume = SanitizeFloat(raw.musicVolume, def.musicVolume, 0.0f, 1.0f);
 
     out.gameMode = SanitizeEnum(raw.gameMode, static_cast<uint8_t>(GameMode::EndlessRally), def.gameMode);
     out.opponent = SanitizeEnum(raw.opponent, static_cast<uint8_t>(OpponentId::Kong), def.opponent);
@@ -312,6 +317,8 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         "gripPitchOffsetDeg=%.2f\n"
         "masterVolume=%.3f\n"
         "sfxVolume=%.3f\n"
+        "musicVolume=%.3f\n"
+        "musicEnabled=%d\n"
         "muteAudio=%d\n"
         "hapticsEnabled=%d\n"
         "gameMode=%u\n"
@@ -340,6 +347,8 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         static_cast<double>(s.gripPitchOffsetDeg),
         static_cast<double>(s.masterVolume),
         static_cast<double>(s.sfxVolume),
+        static_cast<double>(s.musicVolume),
+        s.musicEnabled ? 1 : 0,
         s.muteAudio ? 1 : 0,
         s.hapticsEnabled ? 1 : 0,
         static_cast<unsigned>(s.gameMode),

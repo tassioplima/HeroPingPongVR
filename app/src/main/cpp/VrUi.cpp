@@ -343,6 +343,8 @@ enum WidgetId : int32_t {
     kAudioMute = 308,
     kAudioHaptics = 309,
     kStyleResume = 310,
+    kAudioMusicDec = 311,
+    kAudioMusicInc = 312,
 
     // PADDLE / PHYS tab
     kPaddleHand = 400,
@@ -774,6 +776,7 @@ void VrUi::BuildMenuPanel(
         addStepperRects(kAudioSfxDec, kAudioSfxInc, kColR, kRow5[2], kRowH5);
         addCellRect(kAudioMute, kColL, kRow5[3], kRowH5);
         addCellRect(kAudioHaptics, kColR, kRow5[3], kRowH5);
+        addStepperRects(kAudioMusicDec, kAudioMusicInc, kColL, kRow5[4], kRowH5);
         addCellRect(kStyleResume, kColR, kRow5[4], kRowH5);
     } else {
         addCellRect(kPaddleHand, kColL, kRow4[0], kRowH4);
@@ -929,6 +932,27 @@ void VrUi::BuildMenuPanel(
                 break;
             case kAudioHaptics:
                 inOutSettings.hapticsEnabled = !inOutSettings.hapticsEnabled;
+                settingsChanged = true;
+                break;
+            case kAudioMusicDec:
+                if (inOutSettings.musicEnabled) {
+                    inOutSettings.musicVolume -= 0.10f;
+                    if (inOutSettings.musicVolume < 0.05f) {
+                        inOutSettings.musicVolume = 0.0f;
+                        inOutSettings.musicEnabled = false;
+                    }
+                } else {
+                    inOutSettings.musicVolume = 0.0f;
+                }
+                settingsChanged = true;
+                break;
+            case kAudioMusicInc:
+                if (!inOutSettings.musicEnabled) {
+                    inOutSettings.musicEnabled = true;
+                    inOutSettings.musicVolume = std::max(0.0f, inOutSettings.musicVolume) + 0.10f;
+                } else {
+                    inOutSettings.musicVolume += 0.10f;
+                }
                 settingsChanged = true;
                 break;
 
@@ -1124,6 +1148,15 @@ void VrUi::BuildMenuPanel(
         std::snprintf(lbl, sizeof(lbl), "HAPTICS: %s", inOutSettings.hapticsEnabled ? "ON" : "OFF");
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kAudioHaptics,
                   kColR, kRow5[3], kColW, kRowH5, lbl, 0.021f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
+
+        if (!inOutSettings.musicEnabled || inOutSettings.musicVolume <= 0.001f) {
+            std::snprintf(lbl, sizeof(lbl), "BGM: OFF");
+        } else {
+            std::snprintf(lbl, sizeof(lbl), "BGM: %d%%",
+                          static_cast<int>(std::lround(inOutSettings.musicVolume * 100.0f)));
+        }
+        AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kAudioMusicDec, kAudioMusicInc,
+                   kColL, kRow5[4], kColW, kRowH5, lbl, 0.021f, hoveredWidgetId_);
 
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kStyleResume,
                   kColR, kRow5[4], kColW, kRowH5, "RESUME PLAY", 0.021f, hoveredWidgetId_, kColBtnCta, kColBtnCtaHover);
