@@ -439,6 +439,8 @@ struct GameSettings {
     float tableHeight = kDefaultTableHeight; // [0.65, 0.90]
     float spinMultiplier = 1.0f;             // [0.7, 1.3]
     float airDragScale = 1.0f;               // [0.8, 1.2]
+    float ballSpeedScale = 1.0f;             // [0.50, 1.20] velocidade global da bola
+    uint8_t slowMoMode = 1;                  // 0=4s, 1=12s (LONG), 2=INFINITE
     bool oneControllerMode = false;
 
     // Raquete & Ergonomia

@@ -1223,18 +1223,25 @@ void GameLogic::Update(
     bool offhandPaddleActive = false;
 
     if (!replayPlaying_) {
-        // Time Slow (gatilho esquerdo) + SUPERHOT Time + Hero Time (gatilho direito)
-        float simDt = dt;
+        // Time Slow (gatilho esquerdo) + SUPERHOT Time + Hero Time (gatilho direito) + Ball Speed Scale
+        const float ballSpd = Clamp(settings.ballSpeedScale, 0.50f, 1.20f);
+        float simDt = dt * ballSpd;
         const bool inActiveBallPlay =
             !uiBlocksGameplay && ball_.active && !ball_.heldForServe && match_.phase != RallyPhase::WaitingForServe;
         if (inActiveBallPlay) {
-            if (offHand.tracked && offHand.trigger >= 0.45f && match_.slowMoCharge > 0.04f) {
+            const bool infiniteSlow = (settings.slowMoMode >= 2);
+            const float slowDrainRate = infiniteSlow ? 0.0f : ((settings.slowMoMode == 1) ? 0.08f : 0.28f);
+            if (offHand.tracked && offHand.trigger >= 0.45f && (infiniteSlow || match_.slowMoCharge > 0.04f)) {
                 match_.slowMoActive = true;
-                match_.slowMoCharge = std::max(0.0f, match_.slowMoCharge - dt * 0.28f);
-                simDt = dt * 0.28f;
+                if (infiniteSlow) {
+                    match_.slowMoCharge = 1.0f;
+                } else {
+                    match_.slowMoCharge = std::max(0.0f, match_.slowMoCharge - dt * slowDrainRate);
+                }
+                simDt = dt * 0.28f * std::min(ballSpd, 1.0f);
             } else {
                 match_.slowMoActive = false;
-                match_.slowMoCharge = std::min(1.0f, match_.slowMoCharge + dt * 0.14f);
+                match_.slowMoCharge = std::min(1.0f, match_.slowMoCharge + dt * 0.16f);
             }
 
             if (match_.mode == GameMode::SuperhotTime) {
@@ -1247,7 +1254,7 @@ void GameLogic::Update(
                     superhotScaleSmooth_ + (targetScale - superhotScaleSmooth_) * smoothAlpha,
                     0.14f,
                     1.0f);
-                simDt = std::min(simDt, dt * superhotScaleSmooth_);
+                simDt = std::min(simDt, dt * superhotScaleSmooth_ * ballSpd);
             } else {
                 superhotScaleSmooth_ = 0.14f;
             }
@@ -1255,7 +1262,7 @@ void GameLogic::Update(
             match_.slowMoActive = false;
             superhotScaleSmooth_ = 0.14f;
             if (!uiBlocksGameplay) {
-                match_.slowMoCharge = std::min(1.0f, match_.slowMoCharge + dt * 0.14f);
+                match_.slowMoCharge = std::min(1.0f, match_.slowMoCharge + dt * 0.16f);
             }
         }
 

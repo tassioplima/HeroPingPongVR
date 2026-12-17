@@ -325,6 +325,9 @@ enum WidgetId : int32_t {
     kPlayRecenter = 107,
     kPlayResume = 108,
     kPlayReplay = 109,
+    kPlayBallSpdDec = 110,
+    kPlayBallSpdInc = 111,
+    kPlaySlowMode = 112,
 
     // PERF tab
     kPerfHz = 200,
@@ -901,6 +904,8 @@ void VrUi::BuildMenuPanel(
         addCellRect(kPlayReset, kColR, kRow4[2], kRowH4);
         addCellRect(kPlayRecenter, kColL, kRow4[3], kRowH4);
         addCellRect(kPlayResume, kColR, kRow4[3], kRowH4);
+        addStepperRects(kPlayBallSpdDec, kPlayBallSpdInc, kColL, -0.178f, 0.048f);
+        addCellRect(kPlaySlowMode, kColR, -0.178f, 0.048f);
     } else if (activeTab_ == 1) {
         addCellRect(kPerfHz, kColL, kRow4[0], kRowH4);
         addCellRect(kPerfRes, kColR, kRow4[0], kRowH4);
@@ -994,6 +999,18 @@ void VrUi::BuildMenuPanel(
             case kPlayReplay:
                 outActions.replayRequested = true;
                 menuOpen_ = false;
+                break;
+            case kPlayBallSpdDec:
+                inOutSettings.ballSpeedScale -= 0.10f;
+                settingsChanged = true;
+                break;
+            case kPlayBallSpdInc:
+                inOutSettings.ballSpeedScale += 0.10f;
+                settingsChanged = true;
+                break;
+            case kPlaySlowMode:
+                inOutSettings.slowMoMode = static_cast<uint8_t>((inOutSettings.slowMoMode + 1) % 3);
+                settingsChanged = true;
                 break;
             case kPlaySets:
                 inOutSettings.setsToWin = static_cast<uint8_t>((inOutSettings.setsToWin % 3) + 1);
@@ -1276,6 +1293,18 @@ void VrUi::BuildMenuPanel(
 
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPlayResume,
                   kColR, kRow4[3], kColW, kRowH4, "RESUME PLAY", 0.022f, hoveredWidgetId_, kColBtnCta, kColBtnCtaHover);
+
+        std::snprintf(lbl, sizeof(lbl), "SPD: %d%%",
+                      static_cast<int>(std::lround(inOutSettings.ballSpeedScale * 100.0f)));
+        AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPlayBallSpdDec, kPlayBallSpdInc,
+                   kColL, -0.178f, kColW, 0.048f, lbl, 0.020f, hoveredWidgetId_);
+
+        const char* slowLbl = (inOutSettings.slowMoMode >= 2)
+            ? "SLOW: INFINITE"
+            : ((inOutSettings.slowMoMode == 1) ? "SLOW: LONG 12S" : "SLOW: 4S");
+        AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPlaySlowMode,
+                  kColR, -0.178f, kColW, 0.048f, slowLbl, 0.020f, hoveredWidgetId_,
+                  kColBtnIdle, kColBtnHover, kColTextCyan);
     } else if (activeTab_ == 1) {
         std::snprintf(lbl, sizeof(lbl), "HZ: %.0f", static_cast<double>(inOutSettings.refreshRateHz));
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPerfHz,

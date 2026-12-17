@@ -143,6 +143,10 @@ void ApplyKeyValue(const std::string& key, const std::string& val, GameSettings&
         s.spinMultiplier = f;
     } else if (key == "airDragScale" && ParseFloatStrict(val, f)) {
         s.airDragScale = f;
+    } else if (key == "ballSpeedScale" && ParseFloatStrict(val, f)) {
+        s.ballSpeedScale = f;
+    } else if (key == "slowMoMode" && ParseIntStrict(val, i)) {
+        s.slowMoMode = static_cast<uint8_t>(std::clamp(i, 0, 255));
     } else if (key == "oneControllerMode" && ParseBoolStrict(val, b)) {
         s.oneControllerMode = b;
     } else if (key == "dominantHand" && ParseIntStrict(val, i)) {
@@ -213,6 +217,8 @@ GameSettings SettingsStore::Sanitize(const GameSettings& raw) {
     out.tableHeight = SanitizeFloat(raw.tableHeight, def.tableHeight, 0.65f, 0.90f);
     out.spinMultiplier = SanitizeFloat(raw.spinMultiplier, def.spinMultiplier, 0.7f, 1.3f);
     out.airDragScale = SanitizeFloat(raw.airDragScale, def.airDragScale, 0.8f, 1.2f);
+    out.ballSpeedScale = SanitizeFloat(raw.ballSpeedScale, def.ballSpeedScale, 0.50f, 1.20f);
+    out.slowMoMode = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(raw.slowMoMode), 0, 2));
 
     out.dominantHand = SanitizeEnum(raw.dominantHand, static_cast<uint8_t>(Hand::Right), def.dominantHand);
     out.gripStyle = SanitizeEnum(raw.gripStyle, static_cast<uint8_t>(GripStyle::Penhold), def.gripStyle);
@@ -332,6 +338,8 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         "tableHeight=%.4f\n"
         "spinMultiplier=%.3f\n"
         "airDragScale=%.3f\n"
+        "ballSpeedScale=%.2f\n"
+        "slowMoMode=%u\n"
         "oneControllerMode=%d\n"
         "dominantHand=%u\n"
         "gripStyle=%u\n"
@@ -370,6 +378,8 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         static_cast<double>(s.tableHeight),
         static_cast<double>(s.spinMultiplier),
         static_cast<double>(s.airDragScale),
+        static_cast<double>(s.ballSpeedScale),
+        static_cast<unsigned>(s.slowMoMode),
         s.oneControllerMode ? 1 : 0,
         static_cast<unsigned>(s.dominantHand),
         static_cast<unsigned>(s.gripStyle),
