@@ -119,8 +119,8 @@ float sdStar5(vec2 p, float r, float rf) {
     return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
 }
 
-// Piso de madeira procedural anti-aliased (sem textura)
-vec3 evalWoodFloor(vec3 baseCol, vec3 wp) {
+// Piso de madeira procedural anti-aliased (sem textura) + faixas solares das janelas
+vec3 evalDojoFloor(vec3 baseCol, vec3 wp, float presetMode) {
     vec2 uv = wp.xz * vec2(2.2, 0.55);
     vec2 cell = floor(uv);
     float offset = mod(cell.x, 2.0) * 0.5;
@@ -131,6 +131,30 @@ vec3 evalWoodFloor(vec3 baseCol, vec3 wp) {
     float lineX = smoothstep(0.0, fw.x * 1.8, local.x) * (1.0 - smoothstep(1.0 - fw.x * 1.8, 1.0, local.x));
     float lineY = smoothstep(0.0, fw.y * 1.8, local.y) * (1.0 - smoothstep(1.0 - fw.y * 1.8, 1.0, local.y));
     float plankMask = lineX * lineY;
+
+    if (presetMode < 0.5) {
+        // Carvalho-mel vibrante (#C4833E .. #D89A52) com rejuntes escuros bem definidos estilo anime
+        vec3 oakDark = vec3(0.769, 0.514, 0.243);  // #C4833E
+        vec3 oakBright = vec3(0.847, 0.604, 0.322); // #D89A52
+        vec3 plankCol = mix(oakDark, oakBright, rnd);
+        vec3 seamCol = vec3(0.32, 0.17, 0.08);
+        vec3 floorCol = mix(seamCol, plankCol, plankMask);
+
+        // Faixas diagonais de luz solar das janelas cruzando da esquerda (-X) para a direita (+X)
+        float across = wp.z + wp.x * 0.46;
+        float along = wp.x * 0.88 - wp.z * 0.46;
+        float bay = fract((across + 1.35) * 0.385); // ~2.6m por vao de janela
+        float bayOpen = smoothstep(0.10, 0.22, bay) * (1.0 - smoothstep(0.78, 0.90, bay));
+        float mullionV = smoothstep(0.022, 0.062, abs(bay - 0.50));
+        float pane = fract((along + 3.2) * 0.52);
+        float mullionH = smoothstep(0.025, 0.075, pane) * (1.0 - smoothstep(0.925, 0.975, pane));
+        float reach = smoothstep(-4.6, -3.4, wp.x) * (1.0 - smoothstep(1.6, 4.5, wp.x));
+
+        float sunMask = bayOpen * mix(0.28, 1.0, mullionV * mullionH) * reach;
+        vec3 sunGold = vec3(1.0, 0.941, 0.722); // #FFF0B8
+        vec3 litFloor = mix(floorCol, sunGold, 0.26) * 1.35;
+        return mix(floorCol, litFloor, sunMask);
+    }
 
     vec3 tone = baseCol * (0.88 + 0.24 * rnd);
     return mix(baseCol * 0.42, tone, plankMask);
@@ -170,14 +194,14 @@ void main() {
     mediump vec3 albedo = vColor.rgb * uBaseTint.rgb;
 
     if (matType == 1) {
-        // Piso do dojo
-        albedo = evalWoodFloor(albedo, vWorldPos);
+        // Piso do dojo com feixes solares procedurais no YuasaInk
+        albedo = evalDojoFloor(albedo, vWorldPos, uPresetParams.x);
     } else if (matType == 2) {
         // Tampo da mesa com linhas brancas ITTF apenas na face superior
         if (N.y > 0.5) {
             albedo = evalTableTop(albedo, uAccentColor.rgb, vUV);
         } else {
-            albedo = vec3(0.08, 0.11, 0.16);
+            albedo = (uPresetParams.x < 0.5) ? vec3(0.082, 0.388, 0.263) : vec3(0.08, 0.11, 0.16);
         }
     } else if (matType == 3) {
         // Peito com estrela 5 pontas (Peco)
@@ -187,6 +211,13 @@ void main() {
         mediump float starMask = 1.0 - smoothstep(-fwStar, fwStar, d);
         albedo = mix(albedo, uAccentColor.rgb, starMask);
     } else if (matType == 6) {
+        // Janelas brilhantes das paredes (lampCol lum ~0.938 vs wallCol ~0.893): vidro iluminado pelo sol
+        mediump float vertLum = dot(vColor.rgb, vec3(0.299, 0.587, 0.114));
+        if (uPresetParams.x < 0.5 && vertLum > 0.915) {
+            mediump vec3 sunGlass = vec3(1.0, 0.969, 0.839); // #FFF7D6
+            fragColor = vec4(srgbToLinear(sunGlass) * 1.18, 1.0);
+            return;
+        }
         // Parede do dojo com wainscoting de madeira na base e contraste seguro atras da IA
         mediump float wainscot = 1.0 - smoothstep(1.12, 1.18, vWorldPos.y);
         mediump vec3 woodLower = albedo * vec3(0.56, 0.36, 0.22);
@@ -224,8 +255,14 @@ void main() {
     mediump float stepMid = smoothstep(-0.18 - fw, -0.18 + fw, ndotl);
 
     mediump vec3 shadowCol = albedo * uShadowTint.rgb;
-    mediump vec3 midCol = mix(shadowCol, albedo, 0.62);
-    mediump vec3 litCol = albedo * 1.08;
+    if (uPresetParams.x < 0.5 && matType == 2) {
+        // Mesa esmeralda anime: #156343 na sombra para preservar saturacao
+        shadowCol = (N.y > 0.5)
+            ? evalTableTop(vec3(0.082, 0.388, 0.263), uAccentColor.rgb * 0.82, vUV)
+            : vec3(0.082, 0.388, 0.263);
+    }
+    mediump vec3 midCol = mix(shadowCol, albedo, 0.64);
+    mediump vec3 litCol = (uPresetParams.x < 0.5) ? (albedo * vec3(1.10, 1.06, 0.99)) : (albedo * 1.08);
 
     // Highlight especular nitido estilo anime em objetos hero (nao no dojo)
     vec3 H = normalize(L + V);
@@ -233,6 +270,12 @@ void main() {
     mediump float specStep = smoothstep(0.92, 0.94, ndoth) * stepLit;
     if (matType == 0 || matType == 2 || matType == 4) {
         litCol += vec3(0.22) * specStep;
+    }
+    if (uPresetParams.x < 0.5 && matType == 2 && N.y > 0.5) {
+        // Brilho especular solar suave no tampo da mesa
+        mediump float tableSheen = smoothstep(0.66, 0.84, ndoth) * stepLit;
+        mediump float tableGlint = smoothstep(0.86, 0.91, ndoth) * stepLit;
+        litCol += vec3(0.16, 0.20, 0.13) * tableSheen + vec3(0.26, 0.24, 0.18) * tableGlint;
     }
 
     mediump vec3 shaded = mix(shadowCol, midCol, stepMid);
@@ -242,6 +285,12 @@ void main() {
     mediump float hatchVal = evalHatch(vWorldPos, uPresetParams.z);
     mediump float shadowRegion = 1.0 - stepMid;
     shaded *= mix(1.0, hatchVal, shadowRegion);
+
+    // Boost leve de saturacao anime no preset YuasaInk (mantem brancos neutros)
+    if (uPresetParams.x < 0.5) {
+        mediump float satLuma = dot(shaded, vec3(0.299, 0.587, 0.114));
+        shaded = clamp(mix(vec3(satLuma), shaded, 1.18), 0.0, 1.35);
+    }
 
     // Modo Manga B&W: dessatura ambiente, mantem Selective Color em matType == 4 (bola & borracha vermelha)
     if (uSelectiveFlags.x > 0.5 && matType != 4) {
@@ -253,16 +302,33 @@ void main() {
         shaded = mix(mix(ink, midTone, stepMid), paper, bwStep);
     }
 
-    // Arena Spotlight dramatico em Match Point / Deuce (escurece paredes/piso do dojo)
+    // Arena Spotlight dramatico em Match Point / Deuce (suave no YuasaInk para manter luminosidade)
     if (uSelectiveFlags.w > 0.5 && (matType == 1 || matType == 6)) {
-        mediump float dramaDim = (uPresetParams.x > 1.5) ? 0.90 : 0.80;
+        mediump float dramaDim = (uPresetParams.x < 0.5) ? 0.86 : ((uPresetParams.x > 1.5) ? 0.90 : 0.80);
         shaded *= dramaDim;
     }
 
-    // Rim light energetico do oponente / destaque anime
+    // Rim light energetico / recorte solar dourado-quente (#FFE8A8)
     mediump float ndotv = max(dot(N, V), 0.0);
-    mediump float rim = pow(1.0 - ndotv, 3.0) * uMaterialParams.y;
-    shaded += uAccentColor.rgb * smoothstep(0.32, 0.72, rim);
+    mediump float rimBase = pow(1.0 - ndotv, 3.0);
+    mediump float rim = rimBase * uMaterialParams.y;
+    if (uPresetParams.x < 0.5 && uMaterialParams.y > 0.01) {
+        mediump vec3 sunRimCol = vec3(1.0, 0.910, 0.659); // #FFE8A8
+        mediump float sunBias = 0.45 + 0.55 * clamp(ndotl * 0.5 + 0.5, 0.0, 1.0);
+        if (matType == 4 && uMaterialParams.w > 0.01) {
+            // Bola flamejante / energetica
+            shaded += uAccentColor.rgb * (0.16 + 0.68 * smoothstep(0.24, 0.68, rimBase)) * uMaterialParams.w;
+        } else if (matType == 0 || matType == 3) {
+            mediump vec3 heroRimCol = mix(sunRimCol, uAccentColor.rgb, clamp(uAccentColor.a * 0.45, 0.0, 0.45));
+            shaded += heroRimCol * smoothstep(0.28, 0.68, rim) * sunBias * 0.72;
+        } else if (matType == 2 || matType == 4) {
+            shaded += sunRimCol * smoothstep(0.30, 0.72, rim) * sunBias * 0.62;
+        } else {
+            shaded += uAccentColor.rgb * smoothstep(0.32, 0.72, rim);
+        }
+    } else {
+        shaded += uAccentColor.rgb * smoothstep(0.32, 0.72, rim);
+    }
 
     // Fresnel Ink Edge para arquitetura do dojo (zero draw call extra)
     if (uMaterialParams.z > 0.001) {
@@ -518,14 +584,32 @@ void main() {
         pattern = 1.0 - smoothstep(0.55, 0.98, edgeDist);
     }
 
-    float headFade = smoothstep(0.0, 0.05, vUV.x);
-    float tailFade = pow(max(1.0 - vUV.x, 0.0), 1.6);
+    float headFade = smoothstep(0.0, 0.04, vUV.x);
+    float tailFade = pow(max(1.0 - vUV.x, 0.0), 1.45);
     vec4 col = mix(vHeadCol, vTailCol, vUV.x);
-    float coreBoost = 1.0 - smoothstep(0.0, 0.45, edgeDist);
-    col.rgb = mix(col.rgb, vec3(1.0), coreBoost * 0.42);
-    col.a *= pattern * headFade * tailFade;
+    float coreBoost = 1.0 - smoothstep(0.0, 0.48, edgeDist);
+    float edgeFlame = smoothstep(0.32, 0.92, edgeDist);
+    float hdrGain = 1.0 + coreBoost * 0.38;
 
-    fragColor = vec4(srgbToLinear(col.rgb), col.a);
+    if (vMode > 1.5 && vMode <= 2.5) {
+        // Nucleo branco-amarelo incandescente com borda laranja-vermelho flamejante
+        vec3 coreIncandescent = vec3(1.0, 0.98, 0.78);
+        vec3 flameEdge = mix(vec3(1.0, 0.44, 0.06), vec3(0.98, 0.16, 0.04), vUV.x);
+        col.rgb = mix(col.rgb, flameEdge, edgeFlame * 0.78);
+        col.rgb = mix(col.rgb, coreIncandescent, coreBoost * 0.72);
+        hdrGain = 1.0 + coreBoost * 0.68;
+    } else if (vMode > 0.5 && vMode <= 1.5) {
+        // Backspin Smile: nucleo branco-ciano + borda ciano eletrico
+        vec3 cyanEdge = vec3(0.0, 0.96, 1.0);
+        col.rgb = mix(col.rgb, cyanEdge, edgeFlame * 0.65);
+        col.rgb = mix(col.rgb, vec3(0.92, 1.0, 1.0), coreBoost * 0.62);
+        hdrGain = 1.0 + coreBoost * 0.52;
+    } else {
+        col.rgb = mix(col.rgb, vec3(1.0, 0.98, 0.90), coreBoost * 0.48);
+    }
+
+    col.a *= pattern * headFade * tailFade;
+    fragColor = vec4(srgbToLinear(col.rgb) * hdrGain, col.a);
 }
 )GLSL";
 

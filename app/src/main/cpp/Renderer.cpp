@@ -142,6 +142,7 @@ struct PresetVisualTokens {
     Vec4 tableLineColor;
     Vec4 netColor;
     Vec4 ballColor;
+    Vec3 lightDir;
     float hatchStrength;
     float outlineScale;
     float mangaBWMode;
@@ -160,6 +161,7 @@ PresetVisualTokens GetPresetTokens(VisualPreset preset) {
             {0.957f, 0.945f, 0.918f, 1.0f},
             {0.82f, 0.82f, 0.84f, 0.95f},
             {1.0f, 0.420f, 0.102f, 1.0f}, // Bola laranja selective color!
+            Normalized({0.35f, 0.88f, 0.35f}),
             0.90f, 1.35f, 1.0f
         };
     case VisualPreset::TournamentClean:
@@ -173,21 +175,23 @@ PresetVisualTokens GetPresetTokens(VisualPreset preset) {
             {1.0f, 1.0f, 1.0f, 1.0f},
             {0.78f, 0.82f, 0.88f, 0.96f},
             {1.0f, 1.0f, 1.0f, 1.0f},
+            Normalized({0.35f, 0.88f, 0.35f}),
             0.0f, 0.55f, 0.0f
         };
     case VisualPreset::YuasaInk:
     default:
         return {
-            {0.11f, 0.13f, 0.18f, 1.0f},
-            {0.125f, 0.161f, 0.259f, 1.0f},
-            {0.039f, 0.047f, 0.071f, 0.22f},
-            {0.659f, 0.408f, 0.220f, 1.0f},
-            {0.835f, 0.808f, 0.753f, 1.0f},
-            {0.055f, 0.514f, 0.392f, 1.0f},
-            {0.973f, 0.980f, 0.988f, 1.0f},
-            {0.14f, 0.18f, 0.24f, 0.96f},
-            {1.0f, 1.0f, 1.0f, 1.0f},
-            0.45f, 1.0f, 0.0f
+            {0.949f, 0.875f, 0.729f, 1.0f}, // #F2DFBA creme-dourado quente
+            {0.560f, 0.430f, 0.580f, 1.0f}, // Sombra anime quente-violeta/ambar luminosa
+            {0.075f, 0.045f, 0.065f, 0.20f}, // Tinta anime quente profunda
+            {0.847f, 0.604f, 0.322f, 1.0f}, // #D89A52 carvalho-mel vibrante
+            {0.965f, 0.918f, 0.824f, 1.0f}, // Paredes creme ensolaradas
+            {0.118f, 0.518f, 0.345f, 1.0f}, // #1E8458 mesa verde-esmeralda saturada
+            {0.988f, 0.992f, 1.000f, 1.0f}, // Linhas ITTF branco nitido
+            {0.10f, 0.22f, 0.19f, 0.96f},
+            {1.0f, 0.99f, 0.95f, 1.0f},
+            Normalized({-0.72f, 0.58f, 0.32f}), // Luz solar diagonal das janelas da esquerda
+            0.30f, 1.0f, 0.0f
         };
     }
 }
@@ -816,15 +820,18 @@ struct Renderer::Impl {
         // --------------------------------------------------------------------
         ObjectUboData obj{};
 
+        const bool isYuasa = (scene.visualPreset == VisualPreset::YuasaInk);
+        const float heroRim = isYuasa ? 0.45f : 0.0f;
+
         // 1a. Raquete do Jogador + Mao secundaria
         const Mat4 playerPaddleModel = Mat4::TRS(scene.playerPaddleStage.pos, scene.playerPaddleStage.rot);
         obj.uModel = playerPaddleModel;
-        obj.uMaterialParams = {4.0f, 0.0f, 0.0f, 0.0f}; // Lamina: mantem borracha vermelha em MangaBW
+        obj.uMaterialParams = {4.0f, heroRim, 0.0f, 0.0f}; // Lamina: mantem borracha vermelha em MangaBW
         obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
         obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
         DrawMeshToon(sh, paddleBladeMesh, obj, false, viewIndex);
 
-        obj.uMaterialParams = {0.0f, 0.0f, 0.0f, 0.0f}; // Cabo madeira flared
+        obj.uMaterialParams = {0.0f, isYuasa ? 0.38f : 0.0f, 0.0f, 0.0f}; // Cabo madeira flared
         DrawMeshToon(sh, paddleHandleMesh, obj, false, viewIndex);
 
         if (scene.offhandVisible) {
@@ -835,12 +842,28 @@ struct Renderer::Impl {
             DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
         }
 
-        // 1b. Bola 40+ ABS (matType = 4: Selective Color no MangaBW)
+        // 1b. Bola 40+ ABS (matType = 4: Selective Color no MangaBW + brilho flamejante no YuasaInk)
         const Mat4 ballModel = Mat4::TRS(scene.ballStage.pos, scene.ballStage.visualRot);
         if (scene.ballStage.active || scene.ballStage.heldForServe) {
+            Vec4 ballGlowCol = tokens.ballColor;
+            float ballGlowPower = 0.0f;
+            if (isYuasa) {
+                if (scene.trailSpinClass == SpinClass::Topspin) {
+                    ballGlowCol = (scene.speedLinesIntensity > 0.25f)
+                        ? Vec4{1.00f, 0.44f, 0.06f, 1.0f}
+                        : Vec4{1.00f, 0.78f, 0.24f, 1.0f};
+                    ballGlowPower = 0.35f + 0.55f * Clamp(scene.speedLinesIntensity, 0.0f, 1.0f);
+                } else if (scene.trailSpinClass == SpinClass::Backspin) {
+                    ballGlowCol = {0.05f, 0.94f, 1.00f, 1.0f};
+                    ballGlowPower = 0.32f;
+                } else {
+                    ballGlowCol = {1.00f, 0.910f, 0.659f, 1.0f}; // #FFE8A8
+                    ballGlowPower = 0.18f;
+                }
+            }
             obj.uModel = ballModel;
-            obj.uMaterialParams = {4.0f, 0.15f, 0.0f, 0.0f};
-            obj.uAccentColor = tokens.ballColor;
+            obj.uMaterialParams = {4.0f, isYuasa ? 0.48f : 0.15f, 0.0f, ballGlowPower};
+            obj.uAccentColor = ballGlowCol;
             obj.uBaseTint = tokens.ballColor;
             DrawMeshToon(sh, ballMesh, obj, false, viewIndex);
         }
@@ -850,7 +873,7 @@ struct Renderer::Impl {
             xf.TableToStage({0.0f, th, 0.0f}),
             Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, xf.yawRad));
         obj.uModel = tableTopModel;
-        obj.uMaterialParams = {2.0f, 0.0f, 0.0f, 0.0f};
+        obj.uMaterialParams = {2.0f, isYuasa ? 0.38f : 0.0f, 0.0f, 0.0f};
         obj.uAccentColor = tokens.tableLineColor;
         obj.uBaseTint = tokens.tableColor;
         DrawMeshToon(sh, tableTopMesh, obj, false, viewIndex);
@@ -886,12 +909,12 @@ struct Renderer::Impl {
         // 1d. Raquete da IA
         const Mat4 aiPaddleModel = Mat4::TRS(scene.aiPaddleStage.pos, scene.aiPaddleStage.rot);
         obj.uModel = aiPaddleModel;
-        obj.uMaterialParams = {4.0f, 0.0f, 0.0f, 0.0f};
+        obj.uMaterialParams = {4.0f, heroRim, 0.0f, 0.0f};
         obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
         obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
         DrawMeshToon(sh, paddleBladeMesh, obj, false, viewIndex);
 
-        obj.uMaterialParams = {0.0f, 0.0f, 0.0f, 0.0f};
+        obj.uMaterialParams = {0.0f, isYuasa ? 0.38f : 0.0f, 0.0f, 0.0f};
         DrawMeshToon(sh, paddleHandleMesh, obj, false, viewIndex);
 
         // 1e. Oponente Estilizado (14 ossos rigidos)
@@ -1082,34 +1105,34 @@ struct Renderer::Impl {
             (scene.ballStage.active || scene.trailCount >= 3)) {
             const uint32_t count = std::min<uint32_t>(scene.trailCount, kMaxTrailPoints);
 
-            float halfWidth = 0.008f;
+            float halfWidth = 0.009f;
             float mode = 0.0f;
-            Vec4 headCol{0.97f, 0.98f, 1.00f, 0.42f};
-            Vec4 tailCol{0.39f, 0.45f, 0.55f, 0.08f};
+            Vec4 headCol{1.00f, 0.98f, 0.92f, 0.58f};
+            Vec4 tailCol{1.00f, 0.78f, 0.38f, 0.14f};
 
             switch (scene.trailSpinClass) {
             case SpinClass::Topspin:
-                halfWidth = (scene.speedLinesIntensity > 0.25f) ? 0.017f : 0.012f;
+                halfWidth = (scene.speedLinesIntensity > 0.25f) ? 0.020f : 0.014f;
                 mode = 2.0f;
                 if (scene.speedLinesIntensity > 0.25f) {
-                    headCol = {1.00f, 0.95f, 0.95f, 0.88f};
-                    tailCol = {0.95f, 0.14f, 0.22f, 0.15f}; // Smash Peco carmesim
+                    headCol = {1.00f, 0.98f, 0.74f, 0.96f}; // Nucleo branco-amarelo incandescente
+                    tailCol = {1.00f, 0.24f, 0.04f, 0.28f}; // Borda laranja-vermelho flamejante
                 } else {
-                    headCol = {1.00f, 0.95f, 0.78f, 0.82f};
-                    tailCol = {1.00f, 0.72f, 0.00f, 0.15f}; // Dragon dourado
+                    headCol = {1.00f, 0.96f, 0.68f, 0.90f};
+                    tailCol = {1.00f, 0.46f, 0.04f, 0.22f}; // Chama dourado-laranja
                 }
                 break;
             case SpinClass::Backspin:
-                halfWidth = 0.011f;
+                halfWidth = 0.013f;
                 mode = 1.0f;
-                headCol = {0.88f, 0.96f, 1.00f, 0.78f};
-                tailCol = {0.00f, 0.94f, 1.00f, 0.14f}; // Smile ciano
+                headCol = {0.92f, 0.99f, 1.00f, 0.90f};
+                tailCol = {0.00f, 0.96f, 1.00f, 0.24f}; // Smile ciano eletrico
                 break;
             case SpinClass::Sidespin:
-                halfWidth = 0.011f;
+                halfWidth = 0.013f;
                 mode = 3.0f;
-                headCol = {0.99f, 0.90f, 1.00f, 0.78f};
-                tailCol = {0.91f, 0.47f, 0.98f, 0.14f}; // Sidespin magenta/violeta
+                headCol = {1.00f, 0.92f, 1.00f, 0.88f};
+                tailCol = {0.96f, 0.30f, 1.00f, 0.22f}; // Sidespin magenta/violeta
                 break;
             case SpinClass::Flat:
             default:
@@ -1515,7 +1538,7 @@ void Renderer::RenderFrame(const FrameRenderTarget& target,
     sceneUboData.uViewProj[1] = target.viewProj[1];
     sceneUboData.uEyePos[0] = {target.eyePosStage[0].x, target.eyePosStage[0].y, target.eyePosStage[0].z, 1.0f};
     sceneUboData.uEyePos[1] = {target.eyePosStage[1].x, target.eyePosStage[1].y, target.eyePosStage[1].z, 1.0f};
-    const Vec3 lDir = Normalized({0.35f, 0.88f, 0.35f});
+    const Vec3 lDir = tokens.lightDir;
     sceneUboData.uLightDir = {lDir.x, lDir.y, lDir.z, 0.0f};
     sceneUboData.uPresetParams = {
         static_cast<float>(scene.visualPreset),
