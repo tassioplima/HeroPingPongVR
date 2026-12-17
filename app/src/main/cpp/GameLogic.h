@@ -64,6 +64,7 @@ private:
     void AwardPoint(MatchSide winner, const char* reason, const GameSettings& s, GameStepOutput& out);
     void AdvanceServer(const GameSettings& s);
     void LaunchTrainingBall(const GameSettings& s);
+    void LaunchSmashSetupBall(const GameSettings& s);
     void SpawnSpark(const Vec3& posStage, const Vec3& normalStage, const Vec4& color, float scale);
     void ClearTrail();
     float NextRand01();

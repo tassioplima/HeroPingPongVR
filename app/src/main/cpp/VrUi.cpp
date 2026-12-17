@@ -173,6 +173,7 @@ const char* GameModeShortName(GameMode mode) {
         case GameMode::Match:           return "MATCH";
         case GameMode::TrainingMachine: return "MACHINE";
         case GameMode::EndlessRally:    return "RALLY";
+        case GameMode::SmashPractice:   return "ATTACK DBG";
     }
     return "MATCH";
 }
@@ -357,7 +358,12 @@ enum WidgetId : int32_t {
     kPhysSpinDec = 407,
     kPhysSpinInc = 408,
     kPhysOneCtrl = 409,
-    kPaddleResume = 410
+    kPaddleResume = 410,
+    kPhysYawDec = 413,
+    kPhysYawInc = 414,
+    kPhysRollDec = 415,
+    kPhysRollInc = 416,
+    kPhysAutoAlign = 417
 };
 
 struct PanelBasis {
@@ -748,6 +754,9 @@ void VrUi::BuildMenuPanel(
     constexpr float kRowH4 = 0.058f;
     constexpr float kRow5[5] = {0.132f, 0.072f, 0.012f, -0.048f, -0.108f};
     constexpr float kRowH5 = 0.050f;
+    constexpr float kRow6[6] = {0.140f, 0.080f, 0.020f, -0.040f, -0.100f, -0.160f};
+    constexpr float kRowH6 = 0.048f;
+    constexpr float kFullW = (kColR - kColL) + kColW;
 
     if (activeTab_ == 0) {
         addCellRect(kPlayMode, kColL, kRow4[0], kRowH4);
@@ -779,14 +788,19 @@ void VrUi::BuildMenuPanel(
         addStepperRects(kAudioMusicDec, kAudioMusicInc, kColL, kRow5[4], kRowH5);
         addCellRect(kStyleResume, kColR, kRow5[4], kRowH5);
     } else {
-        addCellRect(kPaddleHand, kColL, kRow4[0], kRowH4);
-        addCellRect(kPaddleGrip, kColR, kRow4[0], kRowH4);
-        addCellRect(kPaddleRubber, kColL, kRow4[1], kRowH4);
-        addStepperRects(kPaddlePitchDec, kPaddlePitchInc, kColR, kRow4[1], kRowH4);
-        addStepperRects(kPhysTableHDec, kPhysTableHInc, kColL, kRow4[2], kRowH4);
-        addStepperRects(kPhysSpinDec, kPhysSpinInc, kColR, kRow4[2], kRowH4);
-        addCellRect(kPhysOneCtrl, kColL, kRow4[3], kRowH4);
-        addCellRect(kPaddleResume, kColR, kRow4[3], kRowH4);
+        addCellRect(kPaddleHand, kColL, kRow6[0], kRowH6);
+        addCellRect(kPaddleGrip, kColR, kRow6[0], kRowH6);
+        addCellRect(kPaddleRubber, kColL, kRow6[1], kRowH6);
+        addCellRect(kPhysOneCtrl, kColR, kRow6[1], kRowH6);
+        addStepperRects(kPaddlePitchDec, kPaddlePitchInc, kColL, kRow6[2], kRowH6);
+        addStepperRects(kPhysYawDec, kPhysYawInc, kColR, kRow6[2], kRowH6);
+        addStepperRects(kPhysRollDec, kPhysRollInc, kColL, kRow6[3], kRowH6);
+        addCellRect(kPhysAutoAlign, kColR, kRow6[3], kRowH6);
+        addStepperRects(kPhysTableHDec, kPhysTableHInc, kColL, kRow6[4], kRowH6);
+        addStepperRects(kPhysSpinDec, kPhysSpinInc, kColR, kRow6[4], kRowH6);
+        if (rectCount < static_cast<int32_t>(rects.size())) {
+            rects[rectCount++] = {kPaddleResume, 0.0f, kRow6[5], kFullW, kRowH6};
+        }
     }
 
     hoveredWidgetId_ = -1;
@@ -816,7 +830,7 @@ void VrUi::BuildMenuPanel(
 
             // PLAY
             case kPlayMode:
-                inOutSettings.gameMode = static_cast<GameMode>((static_cast<uint8_t>(inOutSettings.gameMode) + 1) % 3);
+                inOutSettings.gameMode = static_cast<GameMode>((static_cast<uint8_t>(inOutSettings.gameMode) + 1) % 4);
                 outActions.modeOrOpponentChanged = true;
                 settingsChanged = true;
                 break;
@@ -970,11 +984,33 @@ void VrUi::BuildMenuPanel(
                 settingsChanged = true;
                 break;
             case kPaddlePitchDec:
-                inOutSettings.gripPitchOffsetDeg -= 2.0f;
+                inOutSettings.gripPitchOffsetDeg -= 5.0f;
                 settingsChanged = true;
                 break;
             case kPaddlePitchInc:
-                inOutSettings.gripPitchOffsetDeg += 2.0f;
+                inOutSettings.gripPitchOffsetDeg += 5.0f;
+                settingsChanged = true;
+                break;
+            case kPhysYawDec:
+                inOutSettings.gripYawOffsetDeg -= 5.0f;
+                settingsChanged = true;
+                break;
+            case kPhysYawInc:
+                inOutSettings.gripYawOffsetDeg += 5.0f;
+                settingsChanged = true;
+                break;
+            case kPhysRollDec:
+                inOutSettings.gripRollOffsetDeg -= 5.0f;
+                settingsChanged = true;
+                break;
+            case kPhysRollInc:
+                inOutSettings.gripRollOffsetDeg += 5.0f;
+                settingsChanged = true;
+                break;
+            case kPhysAutoAlign:
+                inOutSettings.gripPitchOffsetDeg = 0.0f;
+                inOutSettings.gripYawOffsetDeg = 0.0f;
+                inOutSettings.gripRollOffsetDeg = 0.0f;
                 settingsChanged = true;
                 break;
             case kPhysTableHDec:
@@ -1163,34 +1199,46 @@ void VrUi::BuildMenuPanel(
     } else {
         std::snprintf(lbl, sizeof(lbl), "HAND: %s", (inOutSettings.dominantHand == Hand::Right) ? "RIGHT" : "LEFT");
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPaddleHand,
-                  kColL, kRow4[0], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
+                  kColL, kRow6[0], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
 
         std::snprintf(lbl, sizeof(lbl), "GRIP: %s", (inOutSettings.gripStyle == GripStyle::Shakehand) ? "SHAKE" : "PEN");
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPaddleGrip,
-                  kColR, kRow4[0], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
+                  kColR, kRow6[0], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
 
         std::snprintf(lbl, sizeof(lbl), "RUBBER: %s", RubberShortName(inOutSettings.rubberType));
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPaddleRubber,
-                  kColL, kRow4[1], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
-
-        std::snprintf(lbl, sizeof(lbl), "PITCH: %+.0fD", static_cast<double>(inOutSettings.gripPitchOffsetDeg));
-        AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPaddlePitchDec, kPaddlePitchInc,
-                   kColR, kRow4[1], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_);
-
-        std::snprintf(lbl, sizeof(lbl), "TBL H: %.2fM", static_cast<double>(inOutSettings.tableHeight));
-        AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPhysTableHDec, kPhysTableHInc,
-                   kColL, kRow4[2], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_);
-
-        std::snprintf(lbl, sizeof(lbl), "SPIN: %.2fX", static_cast<double>(inOutSettings.spinMultiplier));
-        AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPhysSpinDec, kPhysSpinInc,
-                   kColR, kRow4[2], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_);
+                  kColL, kRow6[1], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
 
         std::snprintf(lbl, sizeof(lbl), "1-CTRL: %s", inOutSettings.oneControllerMode ? "ON" : "OFF");
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPhysOneCtrl,
-                  kColL, kRow4[3], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
+                  kColR, kRow6[1], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
+
+        std::snprintf(lbl, sizeof(lbl), "PITCH: %+d", static_cast<int>(std::lround(inOutSettings.gripPitchOffsetDeg)));
+        AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPaddlePitchDec, kPaddlePitchInc,
+                   kColL, kRow6[2], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_);
+
+        std::snprintf(lbl, sizeof(lbl), "YAW: %+d", static_cast<int>(std::lround(inOutSettings.gripYawOffsetDeg)));
+        AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPhysYawDec, kPhysYawInc,
+                   kColR, kRow6[2], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_);
+
+        std::snprintf(lbl, sizeof(lbl), "ROLL: %+d", static_cast<int>(std::lround(inOutSettings.gripRollOffsetDeg)));
+        AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPhysRollDec, kPhysRollInc,
+                   kColL, kRow6[3], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_);
+
+        AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPhysAutoAlign,
+                  kColR, kRow6[3], kColW, kRowH6, "AUTO ALIGN", 0.020f, hoveredWidgetId_,
+                  kColBtnIdle, kColBtnHover, kColTextCyan);
+
+        std::snprintf(lbl, sizeof(lbl), "TBL H: %.2fM", static_cast<double>(inOutSettings.tableHeight));
+        AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPhysTableHDec, kPhysTableHInc,
+                   kColL, kRow6[4], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_);
+
+        std::snprintf(lbl, sizeof(lbl), "SPIN: %.2fX", static_cast<double>(inOutSettings.spinMultiplier));
+        AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPhysSpinDec, kPhysSpinInc,
+                   kColR, kRow6[4], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_);
 
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPaddleResume,
-                  kColR, kRow4[3], kColW, kRowH4, "RESUME PLAY", 0.022f, hoveredWidgetId_, kColBtnCta, kColBtnCtaHover);
+                  0.0f, kRow6[5], kFullW, kRowH6, "RESUME PLAY", 0.021f, hoveredWidgetId_, kColBtnCta, kColBtnCtaHover);
     }
 
     // Footer status line

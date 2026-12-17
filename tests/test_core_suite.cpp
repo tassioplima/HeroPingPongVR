@@ -557,9 +557,11 @@ Quat QuatFromNegZ(const Vec3& negZ) {
 // para que a orientacao da raquete seja exatamente `paddleRotTable`.
 void PlaceRightPaddle(FrameInput& in, const Vec3& paddleTablePos, const Vec3& paddleTableVel,
                       const Quat& paddleRotTable = Quat::Identity()) {
-    const float compRad = 28.0f * (kPi / 180.0f);
-    const Quat gripRotStage = (paddleRotTable * Quat::FromAxisAngle({1.0f, 0.0f, 0.0f}, compRad)).Normalized();
-    const Vec3 bladeOffsetLocal{0.0f, 0.045f, -0.095f};
+    // Espelha GameLogic::ComputePlayerPaddleFromHand (Shakehand, mao direita, offsets 0)
+    const Quat gripOffsetRot = (Quat::FromAxisAngle({1.0f, 0.0f, 0.0f}, -78.0f * (kPi / 180.0f))
+        * Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, -82.0f * (kPi / 180.0f))).Normalized();
+    const Quat gripRotStage = (paddleRotTable * gripOffsetRot.Conjugate()).Normalized();
+    const Vec3 bladeOffsetLocal{0.0f, 0.020f, -0.115f};
     const Vec3 offsetWorld = gripRotStage.RotateVec(bladeOffsetLocal);
     const Vec3 gripTable = paddleTablePos - offsetWorld;
     in.hands[1].tracked = true;
@@ -1183,11 +1185,17 @@ void TestGameLogic(TestContext& ctx) {
         gl.Update(tossIn, s, false, scene, match, out);
 
         // Smash extremo de ~120 km/h (vel raquete ~ 19 m/s gera bola ~ 34 m/s = 122 km/h)
+        {
+            FrameInput prepIn = MakeIdleFrameInput();
+            const Vec3 bTab0 = scene.tableTransform.StageToTable(scene.ballStage.pos);
+            PlaceRightPaddle(prepIn, bTab0 + Vec3{0.0f, 0.0f, 0.09f}, {0.0f, 0.5f, -19.0f});
+            gl.Update(prepIn, s, false, scene, match, out);
+        }
         float peakSpeedLines = 0.0f;
         for (int f = 0; f < 10; ++f) {
             FrameInput smashIn = MakeIdleFrameInput();
             const Vec3 bTab = scene.tableTransform.StageToTable(scene.ballStage.pos);
-            PlaceRightPaddle(smashIn, bTab + Vec3{0.0f, 0.0f, 0.005f}, {0.0f, 0.5f, -19.0f});
+            PlaceRightPaddle(smashIn, bTab + Vec3{0.0f, 0.0f, -0.05f}, {0.0f, 0.5f, -19.0f});
             gl.Update(smashIn, s, false, scene, match, out);
             peakSpeedLines = std::max(peakSpeedLines, scene.speedLinesIntensity);
         }
@@ -1251,7 +1259,7 @@ void TestSettingsStore(TestContext& ctx) {
         EXPECT_TRUE(ctx, san.dominantHand == def.dominantHand);
         EXPECT_TRUE(ctx, san.gripStyle == def.gripStyle);
         EXPECT_TRUE(ctx, san.rubberType == def.rubberType);
-        EXPECT_NEAR(ctx, san.gripPitchOffsetDeg, -20.0f, 1e-5f);
+        EXPECT_NEAR(ctx, san.gripPitchOffsetDeg, -45.0f, 1e-5f);
         EXPECT_NEAR(ctx, san.masterVolume, def.masterVolume, 1e-5f);
         EXPECT_NEAR(ctx, san.sfxVolume, 1.0f, 1e-5f);
         EXPECT_TRUE(ctx, san.gameMode == def.gameMode);
@@ -1583,13 +1591,13 @@ void TestBitmapFontAndVrUi(TestContext& ctx) {
         ui.UpdateAndBuild(in, caps, tbl, match, tel, settings, list, actions);
         ValidateUiRenderList(ctx, list);
 
-        // Clique em RUBBER (kColL=-0.245, kRow4[1]=0.048)
-        AimRightLaserAtPanelLocal(in, -0.245f, 0.048f, true);
+        // Clique em RUBBER (kColL=-0.245, kRow6[1]=0.080)
+        AimRightLaserAtPanelLocal(in, -0.245f, 0.080f, true);
         ui.UpdateAndBuild(in, caps, tbl, match, tel, settings, list, actions);
         EXPECT_TRUE(ctx, settings.rubberType == RubberType::SpinMaster);
 
-        // Clique em RESUME PLAY (kColR=0.245, kRow4[3]=-0.112) -> fecha menu
-        AimRightLaserAtPanelLocal(in, 0.245f, -0.112f, true);
+        // Clique em RESUME PLAY (x=0.0, kRow6[5]=-0.160) -> fecha menu
+        AimRightLaserAtPanelLocal(in, 0.0f, -0.160f, true);
         ui.UpdateAndBuild(in, caps, tbl, match, tel, settings, list, actions);
         EXPECT_FALSE(ctx, ui.IsMenuOpen());
         ValidateUiRenderList(ctx, list);

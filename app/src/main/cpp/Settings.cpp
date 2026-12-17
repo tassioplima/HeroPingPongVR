@@ -153,6 +153,10 @@ void ApplyKeyValue(const std::string& key, const std::string& val, GameSettings&
         s.rubberType = static_cast<RubberType>(std::clamp(i, 0, 255));
     } else if (key == "gripPitchOffsetDeg" && ParseFloatStrict(val, f)) {
         s.gripPitchOffsetDeg = f;
+    } else if (key == "gripYawOffsetDeg" && ParseFloatStrict(val, f)) {
+        s.gripYawOffsetDeg = f;
+    } else if (key == "gripRollOffsetDeg" && ParseFloatStrict(val, f)) {
+        s.gripRollOffsetDeg = f;
     } else if (key == "masterVolume" && ParseFloatStrict(val, f)) {
         s.masterVolume = f;
     } else if (key == "sfxVolume" && ParseFloatStrict(val, f)) {
@@ -201,13 +205,15 @@ GameSettings SettingsStore::Sanitize(const GameSettings& raw) {
     out.dominantHand = SanitizeEnum(raw.dominantHand, static_cast<uint8_t>(Hand::Right), def.dominantHand);
     out.gripStyle = SanitizeEnum(raw.gripStyle, static_cast<uint8_t>(GripStyle::Penhold), def.gripStyle);
     out.rubberType = SanitizeEnum(raw.rubberType, static_cast<uint8_t>(RubberType::SpeedMonster), def.rubberType);
-    out.gripPitchOffsetDeg = SanitizeFloat(raw.gripPitchOffsetDeg, def.gripPitchOffsetDeg, -20.0f, 20.0f);
+    out.gripPitchOffsetDeg = SanitizeFloat(raw.gripPitchOffsetDeg, def.gripPitchOffsetDeg, -45.0f, 45.0f);
+    out.gripYawOffsetDeg = SanitizeFloat(raw.gripYawOffsetDeg, def.gripYawOffsetDeg, -45.0f, 45.0f);
+    out.gripRollOffsetDeg = SanitizeFloat(raw.gripRollOffsetDeg, def.gripRollOffsetDeg, -45.0f, 45.0f);
 
     out.masterVolume = SanitizeFloat(raw.masterVolume, def.masterVolume, 0.0f, 1.0f);
     out.sfxVolume = SanitizeFloat(raw.sfxVolume, def.sfxVolume, 0.0f, 1.0f);
     out.musicVolume = SanitizeFloat(raw.musicVolume, def.musicVolume, 0.0f, 1.0f);
 
-    out.gameMode = SanitizeEnum(raw.gameMode, static_cast<uint8_t>(GameMode::EndlessRally), def.gameMode);
+    out.gameMode = SanitizeEnum(raw.gameMode, static_cast<uint8_t>(GameMode::SmashPractice), def.gameMode);
     out.opponent = SanitizeEnum(raw.opponent, static_cast<uint8_t>(OpponentId::Kong), def.opponent);
     out.machineFeed = SanitizeEnum(raw.machineFeed, static_cast<uint8_t>(BallFeedType::RandomMix), def.machineFeed);
     out.machineIntervalSec = SanitizeFloat(raw.machineIntervalSec, def.machineIntervalSec, 0.7f, 3.0f);
@@ -315,6 +321,8 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         "gripStyle=%u\n"
         "rubberType=%u\n"
         "gripPitchOffsetDeg=%.2f\n"
+        "gripYawOffsetDeg=%.2f\n"
+        "gripRollOffsetDeg=%.2f\n"
         "masterVolume=%.3f\n"
         "sfxVolume=%.3f\n"
         "musicVolume=%.3f\n"
@@ -345,6 +353,8 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         static_cast<unsigned>(s.gripStyle),
         static_cast<unsigned>(s.rubberType),
         static_cast<double>(s.gripPitchOffsetDeg),
+        static_cast<double>(s.gripYawOffsetDeg),
+        static_cast<double>(s.gripRollOffsetDeg),
         static_cast<double>(s.masterVolume),
         static_cast<double>(s.sfxVolume),
         static_cast<double>(s.musicVolume),

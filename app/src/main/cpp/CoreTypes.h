@@ -302,7 +302,8 @@ enum class VisualPreset : uint8_t {
 enum class GameMode : uint8_t {
     Match = 0,
     TrainingMachine = 1,
-    EndlessRally = 2
+    EndlessRally = 2,
+    SmashPractice = 3
 };
 
 enum class OpponentId : uint8_t {
@@ -422,7 +423,9 @@ struct GameSettings {
     Hand dominantHand = Hand::Right;
     GripStyle gripStyle = GripStyle::Shakehand;
     RubberType rubberType = RubberType::Allround;
-    float gripPitchOffsetDeg = 0.0f;         // [-20.0, +20.0]
+    float gripPitchOffsetDeg = 0.0f;         // [-45.0, +45.0]
+    float gripYawOffsetDeg = 0.0f;           // [-45.0, +45.0]
+    float gripRollOffsetDeg = 0.0f;          // [-45.0, +45.0]
 
     // Audio & Haptica
     float masterVolume = 0.85f;              // [0.0, 1.0]

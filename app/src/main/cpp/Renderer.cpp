@@ -823,7 +823,7 @@ struct Renderer::Impl {
         const bool isYuasa = (scene.visualPreset == VisualPreset::YuasaInk);
         const float heroRim = isYuasa ? 0.45f : 0.0f;
 
-        // 1a. Raquete do Jogador + Mao secundaria
+        // 1a. Raquete do Jogador
         const Mat4 playerPaddleModel = Mat4::TRS(scene.playerPaddleStage.pos, scene.playerPaddleStage.rot);
         obj.uModel = playerPaddleModel;
         obj.uMaterialParams = {4.0f, heroRim, 0.0f, 0.0f}; // Lamina: mantem borracha vermelha em MangaBW
@@ -833,14 +833,6 @@ struct Renderer::Impl {
 
         obj.uMaterialParams = {0.0f, isYuasa ? 0.38f : 0.0f, 0.0f, 0.0f}; // Cabo madeira flared
         DrawMeshToon(sh, paddleHandleMesh, obj, false, viewIndex);
-
-        if (scene.offhandVisible && !(scene.ballStage.active && scene.ballStage.heldForServe)) {
-            obj.uModel = Mat4::TRS(scene.offhandPosStage, scene.offhandRotStage, {0.022f, 0.022f, 0.055f});
-            obj.uMaterialParams = {0.0f, 0.35f, 0.5f, 0.0f};
-            obj.uAccentColor = {0.2f, 0.9f, 1.0f, 1.0f};
-            obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
-            DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
-        }
 
         // 1b. Bola 40+ ABS (matType = 4: Selective Color no MangaBW + brilho flamejante no YuasaInk)
         const Mat4 ballModel = Mat4::TRS(scene.ballStage.pos, scene.ballStage.visualRot);

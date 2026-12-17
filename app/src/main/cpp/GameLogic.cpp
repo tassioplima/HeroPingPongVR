@@ -131,7 +131,7 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
     speedLinesIntensity_ = 0.0f;
     aiAuraIntensity_ = 0.30f;
     heartbeatCooldown_ = 0.0f;
-    machineFeedTimer_ = 0.75f;
+    machineFeedTimer_ = (match_.mode == GameMode::SmashPractice) ? 0.65f : 0.75f;
     aiServeTimer_ = 0.85f;
     serveTriggerArmed_ = true;
 
@@ -141,6 +141,8 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
 
     if (match_.mode == GameMode::TrainingMachine) {
         SetBanner(match_, "TRAINING MACHINE READY");
+    } else if (match_.mode == GameMode::SmashPractice) {
+        SetBanner(match_, "ATTACK DEBUG - SMASH THE AI!");
     } else if (match_.mode == GameMode::EndlessRally) {
         SetBanner(match_, "ENDLESS RALLY - SERVE");
     } else {
@@ -174,11 +176,19 @@ PaddleState GameLogic::ComputePlayerPaddleFromHand(const HandInput& hand, const 
     const Vec3 gripVelTable = tableTransform_.StageToTableDir(hand.linearVel);
     const Vec3 gripAngTable = tableTransform_.StageToTableDir(hand.angularVel);
 
-    // Ergonomia da raquete em relacao ao Touch Controller
-    const float basePitchDeg = (s.gripStyle == GripStyle::Penhold) ? -18.0f : -28.0f;
-    const float pitchRad = (basePitchDeg + Clamp(s.gripPitchOffsetDeg, -20.0f, 20.0f)) * (kPi / 180.0f);
-    const Quat gripOffsetRot = Quat::FromAxisAngle({1.0f, 0.0f, 0.0f}, pitchRad);
-    const Vec3 bladeOffsetLocal{0.0f, 0.045f, -0.095f};
+    // Ergonomia da raquete em relacao ao Touch Controller (Meta Quest 2)
+    const float basePitchDeg = (s.gripStyle == GripStyle::Penhold) ? -68.0f : -78.0f;
+    const float handSign = (s.dominantHand == Hand::Right) ? -1.0f : 1.0f;
+    const float baseFaceRollDeg = (s.gripStyle == GripStyle::Penhold) ? (handSign * 65.0f) : (handSign * 82.0f);
+
+    const float pitchRad = (basePitchDeg + Clamp(s.gripPitchOffsetDeg, -45.0f, 45.0f)) * (kPi / 180.0f);
+    const float yawRad = Clamp(s.gripYawOffsetDeg, -45.0f, 45.0f) * (kPi / 180.0f);
+    const float rollRad = (baseFaceRollDeg + Clamp(s.gripRollOffsetDeg, -45.0f, 45.0f)) * (kPi / 180.0f);
+
+    const Quat gripOffsetRot = (Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, yawRad)
+        * Quat::FromAxisAngle({1.0f, 0.0f, 0.0f}, pitchRad)
+        * Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, rollRad)).Normalized();
+    const Vec3 bladeOffsetLocal{0.0f, 0.020f, -0.115f};
 
     p.rot = (gripRotTable * gripOffsetRot).Normalized();
     const Vec3 offsetWorld = gripRotTable.RotateVec(bladeOffsetLocal);
@@ -232,8 +242,15 @@ void GameLogic::AwardPoint(MatchSide winner, const char* reason, const GameSetti
         ClearTrail();
         match_.currentRally = 0;
         match_.phase = RallyPhase::WaitingForServe;
-        machineFeedTimer_ = Clamp(s.machineIntervalSec, 0.7f, 3.0f);
-        SetBanner(match_, (match_.mode == GameMode::TrainingMachine) ? "NEXT BALL INCOMING" : "RALLY ENDED - SERVE");
+        if (match_.mode == GameMode::SmashPractice) {
+            machineFeedTimer_ = 0.85f;
+            SetBanner(match_, (winner == MatchSide::Player)
+                ? "NICE SMASH! NEXT BALL..."
+                : "NEXT BALL INCOMING...");
+        } else {
+            machineFeedTimer_ = Clamp(s.machineIntervalSec, 0.7f, 3.0f);
+            SetBanner(match_, (match_.mode == GameMode::TrainingMachine) ? "NEXT BALL INCOMING" : "RALLY ENDED - SERVE");
+        }
         return;
     }
 
@@ -369,6 +386,36 @@ void GameLogic::LaunchTrainingBall(const GameSettings& s) {
     match_.bouncesOnCurrentSide = 0;
     match_.netTouchedOnServe = false;
     SetBanner(match_, "TRAINING - RETURN THE BALL");
+}
+
+void GameLogic::LaunchSmashSetupBall(const GameSettings& s) {
+    const float h = Clamp(s.tableHeight, 0.65f, 0.90f);
+    const float forehandSign = (s.dominantHand == Hand::Right) ? 1.0f : -1.0f;
+
+    const Vec3 startPos{(NextRand01() - 0.5f) * 0.24f, h + 0.30f, -1.15f};
+    const float targetX = forehandSign * 0.18f + (NextRand01() - 0.5f) * 0.24f;
+    const float targetZ = 0.88f + NextRand01() * 0.17f;
+    const Vec3 targetPos{targetX, h + kBallRadius, targetZ};
+
+    constexpr float flightT = 0.52f;
+    constexpr float yComp = 0.24f;
+    const Vec3 spin{18.0f, 0.0f, 0.0f};
+
+    Vec3 vel{};
+    vel.x = (targetPos.x - startPos.x) / flightT;
+    vel.z = (targetPos.z - startPos.z) / flightT;
+    vel.y = (targetPos.y - startPos.y + 0.5f * kGravity * flightT * flightT) / flightT + yComp;
+
+    physics_.ResetBall(ball_, startPos, vel, spin);
+    ClearTrail();
+
+    match_.trainingAttempts++;
+    match_.phase = RallyPhase::InRally;
+    match_.lastHitter = MatchSide::Ai;
+    match_.lastBounceSide = MatchSide::Ai;
+    match_.bouncesOnCurrentSide = 0;
+    match_.netTouchedOnServe = false;
+    SetBanner(match_, "SMASH PRACTICE - ATTACK!");
 }
 
 void GameLogic::ProcessPhysicsEvents(
@@ -745,6 +792,12 @@ void GameLogic::Update(
                 if (machineFeedTimer_ <= 0.0f) {
                     LaunchTrainingBall(settings);
                     machineFeedTimer_ = Clamp(settings.machineIntervalSec, 0.7f, 3.0f);
+                }
+            } else if (match_.mode == GameMode::SmashPractice) {
+                machineFeedTimer_ -= dt;
+                if (machineFeedTimer_ <= 0.0f) {
+                    LaunchSmashSetupBall(settings);
+                    machineFeedTimer_ = 0.85f;
                 }
             } else if (match_.server == MatchSide::Player || match_.mode == GameMode::EndlessRally) {
                 const bool useOffhand = (!settings.oneControllerMode && offHand.tracked);
