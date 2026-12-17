@@ -530,34 +530,73 @@ MeshData CreateDojoFloor(float halfExtent) {
 
 MeshData CreateArenaDojo() {
     MeshData m;
-    // Ginasio Escolar Japonês ensolarado (estilo Ping Pong the Animation) em Table Space
+    // Ginasio Escolar Japones ensolarado fiel a docs/media/hero_banner.png (Ping Pong the Animation)
     // Tudo batcheado na mesma malha para ZERO draw calls extras!
+    // ATENCAO AO SHADER (matType == 6):
+    // - vertLum > 0.915 vira vidro emissivo solar (#FFF7D6) -> NUNCA ultrapassar 0.910 em solidos!
+    // - y < 1.15m recebe multiplicador woodLower (0.56, 0.36, 0.22) -> cores abaixo de 1.15m compensadas.
     constexpr float kHalfX = 4.5f;
     constexpr float kFrontZ = 4.6f;
     constexpr float kBackZ = -4.9f;
     constexpr float kHeight = 4.6f;
-    constexpr float kWainscotY = 1.55f;
-    constexpr float kShaderWainscotSplitY = 1.15f; // Limite de woodLower no shader (matType 6)
+    constexpr float kWainscotY = 1.35f;
+    constexpr float kShaderWainscotSplitY = 1.15f;
 
-    // Cores compensadas para uBaseTint do preset YuasaInk (~0.835, 0.808, 0.753)
-    const Vec4 plasterCream{1.00f, 0.97f, 0.89f, 1.0f};      // Reboco creme ensolarado (#EFE2C6)
-    const Vec4 woodWainscotLow{1.00f, 0.96f, 0.88f, 1.0f};   // Abaixo de 1.15m (shader aplica 0.56,0.36,0.22)
-    const Vec4 woodWainscotHigh{0.78f, 0.56f, 0.32f, 1.0f};  // Lambris mel/carvalho (#B57B42)
-    const Vec4 woodTrimDark{0.44f, 0.28f, 0.16f, 1.0f};      // Rodape / moldura / caixilho (#5E3A1E)
-    const Vec4 woodBeam{0.57f, 0.38f, 0.22f, 1.0f};          // Vigas do teto (#7A4E2A)
-    const Vec4 woodFrame{0.50f, 0.32f, 0.18f, 1.0f};         // Moldura quadro negro/avisos (#6B4223)
-    const Vec4 woodBenchTop{1.00f, 1.00f, 0.94f, 1.0f};      // Tampo dos bancos (#C48A4E sob woodLower)
-    const Vec4 woodBenchLeg{0.72f, 0.66f, 0.58f, 1.0f};      // Pernas inclinadas dos bancos
-    const Vec4 windowGlass{1.00f, 0.98f, 0.89f, 1.0f};       // Vidro luminoso creme-dourado (#FFF6D6)
-    const Vec4 ceilingCol{0.93f, 0.88f, 0.77f, 1.0f};        // Teto claro ensolarado
+    // Paleta compensada para uBaseTint do preset YuasaInk (0.965, 0.918, 0.824) e vertLum <= 0.910
+    const Vec4 wallWoodUpper{0.79f, 0.63f, 0.44f, 1.0f};      // Painel superior madeira clara/mel (lum 0.66)
+    const Vec4 ceilingWood{0.75f, 0.56f, 0.35f, 1.0f};        // Teto fechado em madeira quente (lum 0.59)
+    const Vec4 ceilingRib{0.64f, 0.45f, 0.27f, 1.0f};         // Frisos entre tabuas do teto (lum 0.49)
+    const Vec4 woodWainscotLow{0.93f, 0.90f, 0.78f, 1.0f};    // Lambris y < 1.15m (lum 0.895 -> woodLower ~0.50,0.30,0.14)
+    const Vec4 woodWainscotHigh{0.53f, 0.33f, 0.17f, 1.0f};   // Lambris y = 1.15..1.35m (casa perfeitamente)
+    const Vec4 woodPlankRibLow{0.84f, 0.80f, 0.70f, 1.0f};    // Ripas verticais lambris y < 1.15m (lum 0.80)
+    const Vec4 woodPlankRibHigh{0.47f, 0.29f, 0.15f, 1.0f};   // Ripas verticais lambris y = 1.15..1.35m
+    const Vec4 woodTrimDark{0.37f, 0.23f, 0.13f, 1.0f};       // Pilares, caixilhos e molduras y >= 1.15m
+    const Vec4 woodTrimLow{0.66f, 0.62f, 0.58f, 1.0f};        // Rodape e base de pilares y < 1.15m (lum 0.63)
+    const Vec4 woodBeam{0.40f, 0.25f, 0.14f, 1.0f};           // Vigas transversais e longitudinais do teto
+    const Vec4 woodFrame{0.50f, 0.32f, 0.18f, 1.0f};          // Moldura madeira quadro negro / avisos
+    const Vec4 woodLightFrameHi{0.87f, 0.71f, 0.51f, 1.0f};   // Moldura madeira clara porta central y >= 1.15m (lum 0.74)
+    const Vec4 woodLightFrameLo{0.94f, 0.91f, 0.80f, 1.0f};   // Moldura madeira clara porta central y < 1.15m (lum 0.906)
+    const Vec4 woodDoorPanelHi{0.73f, 0.55f, 0.35f, 1.0f};    // Folha da porta central y >= 1.15m
+    const Vec4 woodDoorPanelLo{0.88f, 0.84f, 0.72f, 1.0f};    // Folha da porta central y < 1.15m (lum 0.84)
+    const Vec4 woodBenchTop{0.94f, 0.91f, 0.80f, 1.0f};       // Assento & encosto dos bancos (lum 0.906)
+    const Vec4 woodBenchLeg{0.72f, 0.66f, 0.56f, 1.0f};       // Pernas & travessas dos bancos (lum 0.67)
+    const Vec4 windowGlass{1.00f, 0.98f, 0.89f, 1.0f};        // Vidro luminoso (vertLum 0.976 > 0.915 -> sol!)
     const Vec4 chalkboardGreen{0.145f, 0.400f, 0.305f, 1.0f}; // Quadro negro verde (#1E523A)
-    const Vec4 chalkMarkCol{0.76f, 0.85f, 0.78f, 1.0f};      // Giz sutil no quadro
-    const Vec4 corkCol{0.92f, 0.70f, 0.46f, 1.0f};           // Cortica quente
-    const Vec4 paperCol{1.00f, 0.98f, 0.93f, 1.0f};          // Folhas fixadas no mural
-    const Vec4 pinRed{0.92f, 0.24f, 0.24f, 1.0f};
-    const Vec4 lockerMetal{0.68f, 0.80f, 0.89f, 1.0f};       // Armario azul-acinzentado claro
-    const Vec4 lockerMetalLow{0.90f, 0.98f, 1.00f, 1.0f};
-    const Vec4 lockerAccent{0.34f, 0.42f, 0.50f, 1.0f};
+    const Vec4 chalkMarkCol{0.76f, 0.85f, 0.78f, 1.0f};       // Linhas de giz no quadro
+    const Vec4 noticeGreenFrame{0.18f, 0.42f, 0.28f, 1.0f};   // Moldura verde do mural grande
+    const Vec4 corkCol{0.82f, 0.66f, 0.45f, 1.0f};            // Fundo cortica/kraft do mural
+    const Vec4 paperCol{0.92f, 0.90f, 0.84f, 1.0f};           // Papeis brancos/creme (lum 0.899 <= 0.915)
+    const Vec4 paperAltCol{0.90f, 0.86f, 0.75f, 1.0f};        // Papel creme secundario (lum 0.86)
+    const Vec4 pinRed{0.86f, 0.22f, 0.22f, 1.0f};
+    const Vec4 lockerMetal{0.64f, 0.76f, 0.85f, 1.0f};        // Armario metalico escolar y >= 1.15m
+    const Vec4 lockerMetalLow{0.76f, 0.90f, 0.94f, 1.0f};     // Armario metalico escolar y < 1.15m (lum 0.86)
+    const Vec4 lockerAccent{0.32f, 0.40f, 0.48f, 1.0f};
+    const Vec4 lockerAccentLow{0.56f, 0.62f, 0.68f, 1.0f};
+    const Vec4 easelMetalHi{0.26f, 0.28f, 0.32f, 1.0f};       // Tripé/cavalete metalico y >= 1.15m
+    const Vec4 easelMetalLo{0.50f, 0.52f, 0.56f, 1.0f};       // Tripé/cavalete metalico y < 1.15m
+    const Vec4 trashMetalLo{0.76f, 0.84f, 0.88f, 1.0f};       // Lixeira metalica pequena y < 1.15m (lum 0.82)
+    const Vec4 trashRimLo{0.52f, 0.56f, 0.60f, 1.0f};
+
+    // Helper para caixas que cruzam y = 1.15m (compensa automaticamente woodLower do shader)
+    auto appendSplitBox = [&](const Vec3& center, const Vec3& halfExtents,
+                              const Vec4& colLow, const Vec4& colHigh,
+                              const Quat& rot = Quat::Identity()) {
+        const float minY = center.y - halfExtents.y;
+        const float maxY = center.y + halfExtents.y;
+        if (maxY <= kShaderWainscotSplitY) {
+            AppendBoxPart(m, center, halfExtents, colLow, -1.0f, rot);
+        } else if (minY >= kShaderWainscotSplitY) {
+            AppendBoxPart(m, center, halfExtents, colHigh, -1.0f, rot);
+        } else {
+            const float lowH = 0.5f * (kShaderWainscotSplitY - minY);
+            const float highH = 0.5f * (maxY - kShaderWainscotSplitY);
+            const Vec3 up = rot.RotateVec({0.0f, 1.0f, 0.0f});
+            const float lowOff = (minY + lowH) - center.y;
+            const float highOff = (kShaderWainscotSplitY + highH) - center.y;
+            AppendBoxPart(m, center + up * lowOff, {halfExtents.x, lowH, halfExtents.z}, colLow, -1.0f, rot);
+            AppendBoxPart(m, center + up * highOff, {halfExtents.x, highH, halfExtents.z}, colHigh, -1.0f, rot);
+        }
+    };
 
     auto appendTwoLayerWall = [&](const Vec3& a, const Vec3& b, const Vec3& normal) {
         const Vec3 aLow{a.x, kShaderWainscotSplitY, a.z};
@@ -569,208 +608,356 @@ MeshData CreateArenaDojo() {
 
         AppendQuad(m, a, b, bLow, aLow, normal, woodWainscotLow);
         AppendQuad(m, aLow, bLow, bMid, aMid, normal, woodWainscotHigh);
-        AppendQuad(m, aMid, bMid, bTop, aTop, normal, plasterCream);
+        AppendQuad(m, aMid, bMid, bTop, aTop, normal, wallWoodUpper);
     };
 
-    // 1. Paredes em 2 camadas (lambris mel/carvalho 0..1.55m + reboco creme 1.55..4.6m)
+    const float roomLen = kFrontZ - kBackZ;
+    const float roomCenterZ = 0.5f * (kFrontZ + kBackZ);
+
+    // 1. Paredes em madeira (lambris 0..1.35m + painel superior madeira clara 1.35..4.6m)
     appendTwoLayerWall({-kHalfX, 0.0f, kBackZ},  { kHalfX, 0.0f, kBackZ},  { 0.0f, 0.0f,  1.0f}); // Fundo (-Z)
     appendTwoLayerWall({ kHalfX, 0.0f, kFrontZ}, {-kHalfX, 0.0f, kFrontZ}, { 0.0f, 0.0f, -1.0f}); // Tras jogador (+Z)
     appendTwoLayerWall({-kHalfX, 0.0f, kFrontZ}, {-kHalfX, 0.0f, kBackZ},  { 1.0f, 0.0f,  0.0f}); // Esquerda (-X)
     appendTwoLayerWall({ kHalfX, 0.0f, kBackZ},  { kHalfX, 0.0f, kFrontZ}, {-1.0f, 0.0f,  0.0f}); // Direita (+X)
 
-    // Teto claro do ginasio
+    // 2. Teto fechado em madeira quente com tabuas e vigas escuras transversais + longitudinais
     AppendQuad(m,
                {-kHalfX, kHeight, kBackZ},
                { kHalfX, kHeight, kBackZ},
                { kHalfX, kHeight, kFrontZ},
                {-kHalfX, kHeight, kFrontZ},
-               {0.0f, -1.0f, 0.0f}, ceilingCol);
+               {0.0f, -1.0f, 0.0f}, ceilingWood);
+    // Frisos sutis das tabuas de madeira no teto
+    for (float x = -3.9f; x <= 3.91f; x += 0.65f) {
+        AppendBoxPart(m, {x, kHeight - 0.01f, roomCenterZ}, {0.012f, 0.010f, roomLen * 0.495f}, ceilingRib, -1.0f);
+    }
 
-    // 2. Rodapes e molduras horizontais do lambris (madeira escura #5E3A1E)
-    const float roomLen = kFrontZ - kBackZ;
-    const float roomCenterZ = 0.5f * (kFrontZ + kBackZ);
-    // Rodape (y = 0..0.12m) e moldura superior do lambris (y = 1.55m)
-    AppendBoxPart(m, {0.0f, 0.06f, kBackZ + 0.02f},  {kHalfX, 0.06f, 0.02f}, woodTrimDark, -1.0f);
-    AppendBoxPart(m, {0.0f, 0.06f, kFrontZ - 0.02f}, {kHalfX, 0.06f, 0.02f}, woodTrimDark, -1.0f);
-    AppendBoxPart(m, {-kHalfX + 0.02f, 0.06f, roomCenterZ}, {0.02f, 0.06f, roomLen * 0.5f}, woodTrimDark, -1.0f);
-    AppendBoxPart(m, { kHalfX - 0.02f, 0.06f, roomCenterZ}, {0.02f, 0.06f, roomLen * 0.5f}, woodTrimDark, -1.0f);
+    // 3. Rodapes (y = 0..0.11m), moldura do lambris (y = 1.35m) e ripas verticais
+    AppendBoxPart(m, {0.0f, 0.055f, kBackZ + 0.02f},  {kHalfX, 0.055f, 0.02f}, woodTrimLow, -1.0f);
+    AppendBoxPart(m, {0.0f, 0.055f, kFrontZ - 0.02f}, {kHalfX, 0.055f, 0.02f}, woodTrimLow, -1.0f);
+    AppendBoxPart(m, {-kHalfX + 0.02f, 0.055f, roomCenterZ}, {0.02f, 0.055f, roomLen * 0.5f}, woodTrimLow, -1.0f);
+    AppendBoxPart(m, { kHalfX - 0.02f, 0.055f, roomCenterZ}, {0.02f, 0.055f, roomLen * 0.5f}, woodTrimLow, -1.0f);
 
     AppendBoxPart(m, {0.0f, kWainscotY, kBackZ + 0.028f},  {kHalfX, 0.036f, 0.028f}, woodTrimDark, -1.0f);
     AppendBoxPart(m, {0.0f, kWainscotY, kFrontZ - 0.028f}, {kHalfX, 0.036f, 0.028f}, woodTrimDark, -1.0f);
     AppendBoxPart(m, {-kHalfX + 0.028f, kWainscotY, roomCenterZ}, {0.028f, 0.036f, roomLen * 0.5f}, woodTrimDark, -1.0f);
     AppendBoxPart(m, { kHalfX - 0.028f, kWainscotY, roomCenterZ}, {0.028f, 0.036f, roomLen * 0.5f}, woodTrimDark, -1.0f);
 
-    // Ripas verticais sutis nos lambris
-    for (float x = -3.6f; x <= 3.61f; x += 1.2f) {
-        AppendBoxPart(m, {x, 0.82f, kBackZ + 0.01f}, {0.03f, 0.68f, 0.01f}, woodWainscotLow, -1.0f);
+    // Ripas verticais de madeira nos lambris (fundo, esquerda e direita)
+    for (float x = -4.05f; x <= 4.06f; x += 0.54f) {
+        if (std::abs(x) < 0.85f) continue; // Espaco da porta central
+        AppendBoxPart(m, {x, 0.63f, kBackZ + 0.008f}, {0.015f, 0.51f, 0.008f}, woodPlankRibLow, -1.0f);
+        AppendBoxPart(m, {x, 1.24f, kBackZ + 0.008f}, {0.015f, 0.09f, 0.008f}, woodPlankRibHigh, -1.0f);
+    }
+    for (float z = -4.30f; z <= 4.10f; z += 0.56f) {
+        AppendBoxPart(m, {-kHalfX + 0.008f, 0.63f, z}, {0.008f, 0.51f, 0.015f}, woodPlankRibLow, -1.0f);
+        AppendBoxPart(m, {-kHalfX + 0.008f, 1.24f, z}, {0.008f, 0.09f, 0.015f}, woodPlankRibHigh, -1.0f);
+        AppendBoxPart(m, { kHalfX - 0.008f, 0.63f, z}, {0.008f, 0.51f, 0.015f}, woodPlankRibLow, -1.0f);
+        AppendBoxPart(m, { kHalfX - 0.008f, 1.24f, z}, {0.008f, 0.09f, 0.015f}, woodPlankRibHigh, -1.0f);
+        // Frisos verticais no painel superior da parede direita (y = 1.38..3.05m)
+        AppendBoxPart(m, { kHalfX - 0.008f, 2.22f, z}, {0.008f, 0.82f, 0.014f}, woodPlankRibHigh, -1.0f);
     }
 
-    // 3. Pilares verticais de madeira + Vigas/trelicas de madeira no teto (y = 4.2..4.6m)
+    // 4. Pilares verticais de madeira escura + Vigas transversais e longitudinais no teto
     for (float z : {-4.65f, -1.65f, 1.35f, 4.35f}) {
-        // Pilares esquerda e direita (parte inferior compensada + superior madeira escura)
-        AppendBoxPart(m, {-kHalfX + 0.08f, 0.58f, z}, {0.08f, 0.58f, 0.10f}, woodBenchLeg, -1.0f);
-        AppendBoxPart(m, {-kHalfX + 0.08f, 2.88f, z}, {0.08f, 1.72f, 0.10f}, woodTrimDark, -1.0f);
-        AppendBoxPart(m, { kHalfX - 0.08f, 0.58f, z}, {0.08f, 0.58f, 0.10f}, woodBenchLeg, -1.0f);
-        AppendBoxPart(m, { kHalfX - 0.08f, 2.88f, z}, {0.08f, 1.72f, 0.10f}, woodTrimDark, -1.0f);
+        appendSplitBox({-kHalfX + 0.08f, 2.30f, z}, {0.08f, 2.30f, 0.10f}, woodTrimLow, woodTrimDark);
+        appendSplitBox({ kHalfX - 0.08f, 2.30f, z}, {0.08f, 2.30f, 0.10f}, woodTrimLow, woodTrimDark);
 
-        // Vigas transversais no teto (y = 4.22..4.58m)
+        // Vigas transversais principais no teto (y = 4.22..4.58m)
         AppendBoxPart(m, {0.0f, 4.40f, z}, {kHalfX - 0.10f, 0.18f, 0.11f}, woodBeam, -1.0f);
-        // Maos-francesas diagonais junto aos pilares
+        // Maos-francesas diagonais nos encontros pilar-viga
         AppendBoxPart(m, {-kHalfX + 0.38f, 4.02f, z}, {0.32f, 0.06f, 0.07f}, woodBeam, -1.0f,
                       Quat::FromEulerYXZ(0.0f, 0.0f, 0.72f));
         AppendBoxPart(m, { kHalfX - 0.38f, 4.02f, z}, {0.32f, 0.06f, 0.07f}, woodBeam, -1.0f,
                       Quat::FromEulerYXZ(0.0f, 0.0f, -0.72f));
     }
-    // Pilares de madeira na parede do fundo (emoldurando quadro negro e mural)
-    for (float x : {-4.40f, -2.18f, 1.45f, 4.40f}) {
-        AppendBoxPart(m, {x, 0.58f, kBackZ + 0.07f}, {0.08f, 0.58f, 0.07f}, woodBenchLeg, -1.0f);
-        AppendBoxPart(m, {x, 2.88f, kBackZ + 0.07f}, {0.08f, 1.72f, 0.07f}, woodTrimDark, -1.0f);
+    // Vigas transversais secundarias intermediarias
+    for (float z : {-3.15f, -0.15f, 2.85f}) {
+        AppendBoxPart(m, {0.0f, 4.50f, z}, {kHalfX - 0.10f, 0.09f, 0.06f}, woodBeam, -1.0f);
     }
-    // Caibros longitudinais no teto (profundidade extra em VR)
-    for (float x : {-2.25f, 0.0f, 2.25f}) {
-        AppendBoxPart(m, {x, 4.49f, roomCenterZ}, {0.07f, 0.09f, roomLen * 0.49f}, woodBeam, -1.0f);
+    // Vigas longitudinais escuras no teto (correndo ao longo de Z)
+    for (float x : {-4.38f, -2.25f, 0.0f, 2.25f, 4.38f}) {
+        AppendBoxPart(m, {x, 4.47f, roomCenterZ}, {0.08f, 0.11f, roomLen * 0.49f}, woodBeam, -1.0f);
     }
+    // Pilares e viga horizontal na parede do fundo (z = -4.9m)
+    for (float x : {-4.40f, -1.65f, 1.45f, 4.40f}) {
+        appendSplitBox({x, 2.30f, kBackZ + 0.07f}, {0.08f, 2.30f, 0.07f}, woodTrimLow, woodTrimDark);
+    }
+    AppendBoxPart(m, {0.0f, 3.98f, kBackZ + 0.06f}, {kHalfX - 0.10f, 0.08f, 0.06f}, woodBeam, -1.0f);
+    AppendBoxPart(m, {-kHalfX + 0.06f, 3.98f, roomCenterZ}, {0.06f, 0.08f, roomLen * 0.49f}, woodBeam, -1.0f);
+    AppendBoxPart(m, { kHalfX - 0.06f, 3.98f, roomCenterZ}, {0.06f, 0.08f, roomLen * 0.49f}, woodBeam, -1.0f);
 
-    // 4. Janelas Escolares Grandes nas paredes esquerda (-4.5m) e direita (+4.5m)
-    auto appendSchoolWindow = [&](float wallX, float signInward, float centerZ, float halfW) {
-        const float winCenterY = 2.80f;
-        const float halfH = 1.06f;
-        const float glassX = wallX + signInward * 0.03f;
-        const float frameX = wallX + signInward * 0.06f;
+    // 5. Parede Esquerda (-4.5m): Sequencia continua de janelas escolares altas e luminosas (grade 3x3)
+    auto appendLeftSchoolWindow = [&](float centerZ, float halfW) {
+        constexpr float winCenterY = 2.66f;
+        constexpr float halfH = 1.24f; // y = 1.42 .. 3.90m (alinhada ao feixe solar em y = 2.9m)
+        constexpr float glassX = -kHalfX + 0.03f;
+        constexpr float frameX = -kHalfX + 0.065f;
 
-        // Vidro luminoso creme-dourado (#FFF6D6)
+        // Vidro luminoso solar (#FFF7D6)
         AppendBoxPart(m, {glassX, winCenterY, centerZ}, {0.015f, halfH, halfW}, windowGlass, -1.0f);
 
-        // Caixilho externo em madeira escura (#5E3A1E)
-        AppendBoxPart(m, {frameX, winCenterY + halfH, centerZ}, {0.05f, 0.045f, halfW + 0.04f}, woodTrimDark, -1.0f);
-        AppendBoxPart(m, {frameX, winCenterY - halfH, centerZ}, {0.06f, 0.050f, halfW + 0.05f}, woodTrimDark, -1.0f);
-        AppendBoxPart(m, {frameX, winCenterY, centerZ - halfW}, {0.05f, halfH, 0.045f}, woodTrimDark, -1.0f);
-        AppendBoxPart(m, {frameX, winCenterY, centerZ + halfW}, {0.05f, halfH, 0.045f}, woodTrimDark, -1.0f);
+        // Caixilho externo em madeira escura
+        AppendBoxPart(m, {frameX, winCenterY + halfH, centerZ}, {0.055f, 0.048f, halfW + 0.04f}, woodTrimDark, -1.0f);
+        AppendBoxPart(m, {frameX, winCenterY - halfH, centerZ}, {0.065f, 0.055f, halfW + 0.05f}, woodTrimDark, -1.0f);
+        AppendBoxPart(m, {frameX, winCenterY, centerZ - halfW}, {0.055f, halfH, 0.045f}, woodTrimDark, -1.0f);
+        AppendBoxPart(m, {frameX, winCenterY, centerZ + halfW}, {0.055f, halfH, 0.045f}, woodTrimDark, -1.0f);
 
-        // Grades / montantes horizontais (2) e verticais (2) estilo escola japonesa
-        for (float dy : {-0.36f, 0.36f}) {
-            AppendBoxPart(m, {frameX, winCenterY + dy, centerZ}, {0.032f, 0.024f, halfW - 0.02f}, woodTrimDark, -1.0f);
+        // Grade 3x3 em madeira escura (2 montantes horizontais + 2 verticais)
+        for (float dy : {-0.41f, 0.41f}) {
+            AppendBoxPart(m, {frameX, winCenterY + dy, centerZ}, {0.035f, 0.026f, halfW - 0.02f}, woodTrimDark, -1.0f);
         }
-        const float zStep = halfW * 0.34f;
+        const float zStep = halfW * 0.333f;
         for (float dz : {-zStep, zStep}) {
-            AppendBoxPart(m, {frameX, winCenterY, centerZ + dz}, {0.032f, halfH - 0.02f, 0.024f}, woodTrimDark, -1.0f);
+            AppendBoxPart(m, {frameX, winCenterY, centerZ + dz}, {0.035f, halfH - 0.02f, 0.026f}, woodTrimDark, -1.0f);
         }
     };
-
     for (float z : {-3.15f, -0.15f, 2.85f}) {
-        appendSchoolWindow(-kHalfX, 1.0f, z, 1.05f);
-    }
-    for (float z : {-3.15f, -0.15f}) {
-        appendSchoolWindow(kHalfX, -1.0f, z, 1.05f);
-    }
-    // Na parede direita, janela menor no fundo + quadro de avisos de cortica ao lado
-    appendSchoolWindow(kHalfX, -1.0f, 3.35f, 0.68f);
-
-    // 5. Quadro Negro Escolar Verde (#1E523A) na parede do fundo (z = -4.9m)
-    {
-        constexpr float cbX = -0.36f;
-        constexpr float cbY = 2.30f;
-        constexpr float cbHalfW = 1.54f;
-        constexpr float cbHalfH = 0.64f;
-        const float cbZ = kBackZ + 0.04f;
-
-        // Superficie verde
-        AppendBoxPart(m, {cbX, cbY, cbZ}, {cbHalfW, cbHalfH, 0.015f}, chalkboardGreen, -1.0f);
-        // Moldura em madeira (#6B4223)
-        AppendBoxPart(m, {cbX, cbY + cbHalfH + 0.03f, cbZ + 0.015f}, {cbHalfW + 0.07f, 0.035f, 0.035f}, woodFrame, -1.0f);
-        AppendBoxPart(m, {cbX, cbY - cbHalfH - 0.03f, cbZ + 0.045f}, {cbHalfW + 0.07f, 0.035f, 0.065f}, woodFrame, -1.0f); // Calha de giz
-        AppendBoxPart(m, {cbX - cbHalfW - 0.035f, cbY, cbZ + 0.015f}, {0.035f, cbHalfH, 0.035f}, woodFrame, -1.0f);
-        AppendBoxPart(m, {cbX + cbHalfW + 0.035f, cbY, cbZ + 0.015f}, {0.035f, cbHalfH, 0.035f}, woodFrame, -1.0f);
-
-        // Giz & apagador na calha
-        AppendBoxPart(m, {cbX - 0.45f, cbY - cbHalfH + 0.01f, cbZ + 0.08f}, {0.045f, 0.010f, 0.010f}, paperCol, -1.0f);
-        AppendBoxPart(m, {cbX - 0.30f, cbY - cbHalfH + 0.01f, cbZ + 0.08f}, {0.038f, 0.010f, 0.010f}, {1.0f, 0.88f, 0.35f, 1.0f}, -1.0f);
-        AppendBoxPart(m, {cbX + 0.25f, cbY - cbHalfH + 0.02f, cbZ + 0.08f}, {0.065f, 0.022f, 0.025f}, woodTrimDark, -1.0f);
-
-        // Linhas sutis de giz no quadro (grade de torneio / placar)
-        AppendBoxPart(m, {cbX - 0.72f, cbY + 0.28f, cbZ + 0.018f}, {0.42f, 0.008f, 0.004f}, chalkMarkCol, -1.0f);
-        AppendBoxPart(m, {cbX - 0.72f, cbY + 0.10f, cbZ + 0.018f}, {0.34f, 0.008f, 0.004f}, chalkMarkCol, -1.0f);
-        AppendBoxPart(m, {cbX + 0.65f, cbY + 0.12f, cbZ + 0.018f}, {0.38f, 0.008f, 0.004f}, chalkMarkCol, -1.0f);
-        AppendBoxPart(m, {cbX + 0.65f, cbY - 0.06f, cbZ + 0.018f}, {0.008f, 0.26f, 0.004f}, chalkMarkCol, -1.0f);
+        appendLeftSchoolWindow(z, 1.38f);
     }
 
-    // 6. Quadros de Avisos de Cortica (parede do fundo + lateral direita)
-    auto appendNoticeBoardBack = [&](float cx, float cy, float hw, float hh) {
-        const float bz = kBackZ + 0.035f;
-        AppendBoxPart(m, {cx, cy, bz}, {hw, hh, 0.015f}, corkCol, -1.0f);
-        AppendBoxPart(m, {cx, cy + hh + 0.025f, bz + 0.012f}, {hw + 0.05f, 0.025f, 0.025f}, woodFrame, -1.0f);
-        AppendBoxPart(m, {cx, cy - hh - 0.025f, bz + 0.012f}, {hw + 0.05f, 0.025f, 0.025f}, woodFrame, -1.0f);
-        AppendBoxPart(m, {cx - hw - 0.025f, cy, bz + 0.012f}, {0.025f, hh, 0.025f}, woodFrame, -1.0f);
-        AppendBoxPart(m, {cx + hw + 0.025f, cy, bz + 0.012f}, {0.025f, hh, 0.025f}, woodFrame, -1.0f);
-        // Folhas brancas/creme fixadas com tachinhas
-        AppendBoxPart(m, {cx - hw * 0.42f, cy + hh * 0.18f, bz + 0.018f}, {0.16f, 0.21f, 0.004f}, paperCol, -1.0f);
-        AppendBoxPart(m, {cx + hw * 0.36f, cy + hh * 0.12f, bz + 0.018f}, {0.18f, 0.23f, 0.004f}, paperCol, -1.0f);
-        AppendBoxPart(m, {cx - hw * 0.10f, cy - hh * 0.34f, bz + 0.018f}, {0.22f, 0.16f, 0.004f}, {0.99f, 0.94f, 0.78f, 1.0f}, -1.0f);
-        AppendBoxPart(m, {cx - hw * 0.42f, cy + hh * 0.34f, bz + 0.024f}, {0.016f, 0.016f, 0.008f}, pinRed, -1.0f);
-        AppendBoxPart(m, {cx + hw * 0.36f, cy + hh * 0.30f, bz + 0.024f}, {0.016f, 0.016f, 0.008f}, pinRed, -1.0f);
+    // 6. Parede Direita (+4.5m): Janelas altas de ventilacao (transom windows y = 3.10..4.00m) com grades verticais
+    auto appendRightTransomWindow = [&](float centerZ, float halfW) {
+        constexpr float winCenterY = 3.55f;
+        constexpr float halfH = 0.43f; // y = 3.12 .. 3.98m
+        constexpr float glassX = kHalfX - 0.03f;
+        constexpr float frameX = kHalfX - 0.065f;
+
+        AppendBoxPart(m, {glassX, winCenterY, centerZ}, {0.015f, halfH, halfW}, windowGlass, -1.0f);
+        AppendBoxPart(m, {frameX, winCenterY + halfH, centerZ}, {0.055f, 0.042f, halfW + 0.03f}, woodTrimDark, -1.0f);
+        AppendBoxPart(m, {frameX, winCenterY - halfH, centerZ}, {0.060f, 0.045f, halfW + 0.04f}, woodTrimDark, -1.0f);
+        AppendBoxPart(m, {frameX, winCenterY, centerZ - halfW}, {0.055f, halfH, 0.042f}, woodTrimDark, -1.0f);
+        AppendBoxPart(m, {frameX, winCenterY, centerZ + halfW}, {0.055f, halfH, 0.042f}, woodTrimDark, -1.0f);
+
+        // Grades verticais densas de ventilacao (estilo ginasio escolar japones)
+        constexpr int kBars = 11;
+        for (int i = 1; i <= kBars; ++i) {
+            const float t = (static_cast<float>(i) / static_cast<float>(kBars + 1)) * 2.0f - 1.0f;
+            const float zPos = centerZ + t * (halfW - 0.04f);
+            AppendBoxPart(m, {frameX, winCenterY, zPos}, {0.030f, halfH - 0.02f, 0.020f}, woodTrimDark, -1.0f);
+        }
     };
-    appendNoticeBoardBack(2.65f, 2.26f, 0.85f, 0.54f);
-
-    // Mural de cortica na lateral direita (entre pilares, z = 1.98m)
-    {
-        const float bx = kHalfX - 0.035f;
-        constexpr float cy = 2.26f;
-        constexpr float cz = 2.02f;
-        constexpr float hw = 0.50f;
-        constexpr float hh = 0.48f;
-        AppendBoxPart(m, {bx, cy, cz}, {0.015f, hh, hw}, corkCol, -1.0f);
-        AppendBoxPart(m, {bx - 0.012f, cy + hh + 0.025f, cz}, {0.025f, 0.025f, hw + 0.05f}, woodFrame, -1.0f);
-        AppendBoxPart(m, {bx - 0.012f, cy - hh - 0.025f, cz}, {0.025f, 0.025f, hw + 0.05f}, woodFrame, -1.0f);
-        AppendBoxPart(m, {bx - 0.012f, cy, cz - hw - 0.025f}, {0.025f, hh, 0.025f}, woodFrame, -1.0f);
-        AppendBoxPart(m, {bx - 0.012f, cy, cz + hw + 0.025f}, {0.025f, hh, 0.025f}, woodFrame, -1.0f);
-        AppendBoxPart(m, {bx - 0.018f, cy + 0.10f, cz - 0.18f}, {0.004f, 0.20f, 0.15f}, paperCol, -1.0f);
-        AppendBoxPart(m, {bx - 0.018f, cy - 0.08f, cz + 0.18f}, {0.004f, 0.18f, 0.16f}, {0.99f, 0.94f, 0.78f, 1.0f}, -1.0f);
-        AppendBoxPart(m, {bx - 0.024f, cy + 0.25f, cz - 0.18f}, {0.008f, 0.016f, 0.016f}, pinRed, -1.0f);
+    for (float z : {-3.15f, -0.15f, 2.85f}) {
+        appendRightTransomWindow(z, 1.34f);
     }
 
-    // 7. Armario metalico/escolar azul-acinzentado no canto traseiro esquerdo
+    // 7. Parede Direita (+4.5m): Quadro de avisos grande com moldura verde/madeira e varios papeis brancos
     {
-        constexpr float lx = -3.86f;
-        constexpr float lz = -4.54f;
-        // Dividido em y = 1.15m para compensar woodLower do shader
+        constexpr float bx = kHalfX - 0.038f;
+        constexpr float cy = 2.20f;
+        constexpr float cz = -0.15f;
+        constexpr float hw = 1.08f;
+        constexpr float hh = 0.62f;
+
+        // Cortica base
+        AppendBoxPart(m, {bx, cy, cz}, {0.014f, hh, hw}, corkCol, -1.0f);
+        // Moldura interna verde + moldura externa madeira
+        AppendBoxPart(m, {bx - 0.010f, cy + hh + 0.024f, cz}, {0.020f, 0.024f, hw + 0.048f}, noticeGreenFrame, -1.0f);
+        AppendBoxPart(m, {bx - 0.010f, cy - hh - 0.024f, cz}, {0.020f, 0.024f, hw + 0.048f}, noticeGreenFrame, -1.0f);
+        AppendBoxPart(m, {bx - 0.010f, cy, cz - hw - 0.024f}, {0.020f, hh, 0.024f}, noticeGreenFrame, -1.0f);
+        AppendBoxPart(m, {bx - 0.010f, cy, cz + hw + 0.024f}, {0.020f, hh, 0.024f}, noticeGreenFrame, -1.0f);
+
+        AppendBoxPart(m, {bx - 0.018f, cy + hh + 0.056f, cz}, {0.028f, 0.020f, hw + 0.088f}, woodFrame, -1.0f);
+        AppendBoxPart(m, {bx - 0.018f, cy - hh - 0.056f, cz}, {0.028f, 0.020f, hw + 0.088f}, woodFrame, -1.0f);
+        AppendBoxPart(m, {bx - 0.018f, cy, cz - hw - 0.056f}, {0.028f, hh + 0.04f, 0.020f}, woodFrame, -1.0f);
+        AppendBoxPart(m, {bx - 0.018f, cy, cz + hw + 0.056f}, {0.028f, hh + 0.04f, 0.020f}, woodFrame, -1.0f);
+
+        // Varios papeis brancos / avisos organizados em 2 fileiras
+        struct NoticeSheet { float dy; float dz; float hh; float hw; bool alt; };
+        constexpr NoticeSheet kSheets[] = {
+            { 0.27f, -0.76f, 0.24f, 0.18f, false},
+            { 0.25f, -0.32f, 0.22f, 0.17f, true },
+            { 0.28f,  0.16f, 0.25f, 0.20f, false},
+            { 0.24f,  0.68f, 0.23f, 0.22f, false},
+            {-0.26f, -0.70f, 0.22f, 0.21f, true },
+            {-0.28f, -0.18f, 0.21f, 0.18f, false},
+            {-0.25f,  0.34f, 0.24f, 0.17f, false},
+            {-0.27f,  0.76f, 0.20f, 0.16f, true },
+        };
+        for (const NoticeSheet& s : kSheets) {
+            AppendBoxPart(m, {bx - 0.018f, cy + s.dy, cz + s.dz}, {0.005f, s.hh, s.hw},
+                          s.alt ? paperAltCol : paperCol, -1.0f);
+            AppendBoxPart(m, {bx - 0.025f, cy + s.dy + s.hh - 0.03f, cz + s.dz},
+                          {0.007f, 0.014f, 0.014f}, pinRed, -1.0f);
+        }
+    }
+
+    // 8. Parede do Fundo (z = -4.9m): Porta central emoldurada em madeira clara
+    {
+        constexpr float doorX = 0.0f;
+        constexpr float doorHalfW = 0.74f;
+        constexpr float doorH = 2.34f;
+        const float doorZ = kBackZ + 0.035f;
+
+        // Folha da porta dupla em madeira clara (dividida em y = 1.15m para woodLower)
+        appendSplitBox({doorX, doorH * 0.5f, doorZ}, {doorHalfW, doorH * 0.5f, 0.018f},
+                       woodDoorPanelLo, woodDoorPanelHi);
+        // Friso central entre as duas folhas da porta
+        appendSplitBox({doorX, doorH * 0.5f, doorZ + 0.022f}, {0.016f, doorH * 0.5f, 0.008f},
+                       woodTrimLow, woodTrimDark);
+
+        // Moldura externa em madeira clara (laterais + cabeceira superior)
+        appendSplitBox({doorX - doorHalfW - 0.055f, (doorH + 0.10f) * 0.5f, doorZ + 0.020f},
+                       {0.055f, (doorH + 0.10f) * 0.5f, 0.032f}, woodLightFrameLo, woodLightFrameHi);
+        appendSplitBox({doorX + doorHalfW + 0.055f, (doorH + 0.10f) * 0.5f, doorZ + 0.020f},
+                       {0.055f, (doorH + 0.10f) * 0.5f, 0.032f}, woodLightFrameLo, woodLightFrameHi);
+        AppendBoxPart(m, {doorX, doorH + 0.055f, doorZ + 0.020f},
+                      {doorHalfW + 0.11f, 0.055f, 0.032f}, woodLightFrameHi, -1.0f);
+        // Travessa de madeira clara em y = 1.55m e puxadores metalicos
+        AppendBoxPart(m, {doorX, 1.55f, doorZ + 0.022f}, {doorHalfW - 0.02f, 0.035f, 0.012f}, woodLightFrameHi, -1.0f);
+        AppendBoxPart(m, {doorX - 0.09f, 1.02f, doorZ + 0.034f}, {0.014f, 0.08f, 0.016f}, lockerAccentLow, -1.0f);
+        AppendBoxPart(m, {doorX + 0.09f, 1.02f, doorZ + 0.034f}, {0.014f, 0.08f, 0.016f}, lockerAccentLow, -1.0f);
+    }
+
+    // 9. Parede do Fundo: Quadro negro escolar verde sobre tripe/cavalete a direita do fundo + lixeira metalica
+    {
+        const Vec3 cbOrigin{2.32f, 0.0f, kBackZ + 0.56f};
+        const Quat cbRot = Quat::FromEulerYXZ(-0.18f, 0.0f, 0.0f);
+        constexpr float cbY = 1.62f;      // Base do quadro em y = 1.18m (> 1.15m para manter verde puro!)
+        constexpr float cbHalfW = 0.68f;
+        constexpr float cbHalfH = 0.44f;
+
+        auto placeCbBox = [&](const Vec3& localCenter, const Vec3& halfExt,
+                              const Vec4& colLow, const Vec4& colHigh,
+                              const Quat& localRot = Quat::Identity()) {
+            const Vec3 worldCenter = cbOrigin + cbRot.RotateVec(localCenter);
+            const Quat worldRot = cbRot * localRot;
+            appendSplitBox(worldCenter, halfExt, colLow, colHigh, worldRot);
+        };
+
+        // Superficie verde (#1E523A) acima de 1.15m
+        placeCbBox({0.0f, cbY, 0.0f}, {cbHalfW, cbHalfH, 0.016f}, chalkboardGreen, chalkboardGreen);
+        // Moldura de madeira e calha inferior de giz
+        placeCbBox({0.0f, cbY + cbHalfH + 0.025f, 0.008f}, {cbHalfW + 0.05f, 0.025f, 0.024f}, woodFrame, woodFrame);
+        placeCbBox({0.0f, cbY - cbHalfH - 0.025f, 0.024f}, {cbHalfW + 0.05f, 0.025f, 0.042f}, woodTrimLow, woodFrame);
+        placeCbBox({-cbHalfW - 0.025f, cbY, 0.008f}, {0.025f, cbHalfH, 0.024f}, woodFrame, woodFrame);
+        placeCbBox({ cbHalfW + 0.025f, cbY, 0.008f}, {0.025f, cbHalfH, 0.024f}, woodFrame, woodFrame);
+
+        // Linhas de placar/tabela em giz no quadro verde
+        placeCbBox({0.0f, cbY + 0.16f, 0.019f}, {0.50f, 0.007f, 0.003f}, chalkMarkCol, chalkMarkCol);
+        placeCbBox({0.0f, cbY - 0.04f, 0.019f}, {0.50f, 0.007f, 0.003f}, chalkMarkCol, chalkMarkCol);
+        placeCbBox({-0.22f, cbY + 0.04f, 0.019f}, {0.007f, 0.24f, 0.003f}, chalkMarkCol, chalkMarkCol);
+        placeCbBox({ 0.22f, cbY + 0.04f, 0.019f}, {0.007f, 0.24f, 0.003f}, chalkMarkCol, chalkMarkCol);
+        // Giz e apagador na calha
+        placeCbBox({-0.28f, cbY - cbHalfH + 0.012f, 0.048f}, {0.040f, 0.008f, 0.008f}, paperCol, paperCol);
+        placeCbBox({ 0.24f, cbY - cbHalfH + 0.018f, 0.048f}, {0.055f, 0.018f, 0.020f}, woodTrimDark, woodTrimDark);
+
+        // Tripe / cavalete de suporte (2 pernas frontais + travessa + 1 perna traseira inclinada)
+        placeCbBox({-0.52f, 0.96f, 0.04f}, {0.022f, 0.96f, 0.022f}, easelMetalLo, easelMetalHi,
+                   Quat::FromEulerYXZ(0.0f, 0.0f, -0.05f));
+        placeCbBox({ 0.52f, 0.96f, 0.04f}, {0.022f, 0.96f, 0.022f}, easelMetalLo, easelMetalHi,
+                   Quat::FromEulerYXZ(0.0f, 0.0f,  0.05f));
+        placeCbBox({ 0.0f,  0.52f, 0.04f}, {0.50f,  0.018f, 0.018f}, easelMetalLo, easelMetalHi);
+        placeCbBox({ 0.0f,  0.90f, -0.22f}, {0.024f, 0.94f, 0.024f}, easelMetalLo, easelMetalHi,
+                   Quat::FromEulerYXZ(0.0f, -0.24f, 0.0f));
+
+        // Lixeira metalica pequena ao lado do quadro negro (x = +3.32m, z = -4.55m)
+        constexpr float binX = 3.32f;
+        constexpr float binZ = kBackZ + 0.36f;
+        AppendCylinderPart(m, {binX, 0.20f, binZ}, 0.135f, 0.40f, 12, trashMetalLo, -1.0f);
+        AppendCylinderPart(m, {binX, 0.40f, binZ}, 0.145f, 0.025f, 12, trashRimLo, -1.0f);
+    }
+
+    // 10. Armario metalico escolar a esquerda do fundo + cartazes/avisos na parede do fundo
+    {
+        constexpr float lx = -3.72f;
+        constexpr float lz = kBackZ + 0.35f;
         AppendBoxPart(m, {lx, 0.575f, lz}, {0.42f, 0.575f, 0.24f}, lockerMetalLow, -1.0f);
         AppendBoxPart(m, {lx, 1.515f, lz}, {0.42f, 0.365f, 0.24f}, lockerMetal, -1.0f);
-        // Divisoria central e puxadores das duas portas + venezianas superiores
-        AppendBoxPart(m, {lx, 1.48f, lz + 0.245f}, {0.012f, 0.33f, 0.008f}, lockerAccent, -1.0f);
-        AppendBoxPart(m, {lx - 0.06f, 1.05f, lz + 0.255f}, {0.014f, 0.055f, 0.016f}, lockerAccent, -1.0f);
-        AppendBoxPart(m, {lx + 0.06f, 1.05f, lz + 0.255f}, {0.014f, 0.055f, 0.016f}, lockerAccent, -1.0f);
+        // Divisoria central, puxadores e venezianas superiores
+        appendSplitBox({lx, 1.00f, lz + 0.245f}, {0.012f, 0.80f, 0.008f}, lockerAccentLow, lockerAccent);
+        AppendBoxPart(m, {lx - 0.06f, 1.02f, lz + 0.255f}, {0.014f, 0.055f, 0.016f}, lockerAccentLow, -1.0f);
+        AppendBoxPart(m, {lx + 0.06f, 1.02f, lz + 0.255f}, {0.014f, 0.055f, 0.016f}, lockerAccentLow, -1.0f);
         for (float dy : {1.70f, 1.76f}) {
             AppendBoxPart(m, {lx - 0.21f, dy, lz + 0.246f}, {0.11f, 0.012f, 0.006f}, lockerAccent, -1.0f);
             AppendBoxPart(m, {lx + 0.21f, dy, lz + 0.246f}, {0.11f, 0.012f, 0.006f}, lockerAccent, -1.0f);
         }
+
+        // Cartazes / avisos escolares afixados na parede do fundo (esquerda e direita)
+        struct BackPoster { float x; float y; float hw; float hh; bool alt; };
+        constexpr BackPoster kPosters[] = {
+            {-2.78f, 2.25f, 0.22f, 0.30f, false},
+            {-2.22f, 2.15f, 0.19f, 0.25f, true },
+            {-2.50f, 1.66f, 0.28f, 0.18f, false},
+            { 3.68f, 2.38f, 0.18f, 0.25f, false},
+            { 4.08f, 2.18f, 0.16f, 0.22f, true },
+            { 3.74f, 1.82f, 0.21f, 0.16f, false},
+        };
+        const float pz = kBackZ + 0.018f;
+        for (const BackPoster& p : kPosters) {
+            AppendBoxPart(m, {p.x, p.y, pz}, {p.hw, p.hh, 0.005f}, p.alt ? paperAltCol : paperCol, -1.0f);
+            AppendBoxPart(m, {p.x, p.y + p.hh - 0.025f, pz + 0.008f}, {0.016f, 0.016f, 0.006f}, pinRed, -1.0f);
+        }
     }
 
-    // 8. Bancos de Madeira do Ginasio: 2 na parede esquerda e 2 na parede direita
-    auto appendGymBench = [&](float bx, float bz) {
-        // Tampo em madeira quente (#C48A4E)
-        AppendBoxPart(m, {bx, 0.43f, bz}, {0.21f, 0.032f, 0.86f}, woodBenchTop, -1.0f);
-        // Travessa inferior de reforco
-        AppendBoxPart(m, {bx, 0.36f, bz}, {0.12f, 0.025f, 0.72f}, woodBenchLeg, -1.0f);
-        // 4 pernas inclinadas (2 pares dianteiro/traseiro)
-        for (float dz : {-0.66f, 0.66f}) {
-            AppendBoxPart(m, {bx - 0.14f, 0.20f, bz + dz}, {0.035f, 0.21f, 0.045f}, woodBenchLeg, -1.0f,
-                          Quat::FromEulerYXZ(0.0f, 0.0f, -0.18f));
-            AppendBoxPart(m, {bx + 0.14f, 0.20f, bz + dz}, {0.035f, 0.21f, 0.045f}, woodBenchLeg, -1.0f,
-                          Quat::FromEulerYXZ(0.0f, 0.0f, 0.18f));
+    // 11. Bancos escolares de madeira:
+    //     - Esquerda (-X): 2 bancos compridos sem encosto encostados abaixo das janelas
+    //     - Direita (+X): 2 bancos escolares de madeira COM ENCOSTO (igual a arte!)
+    auto appendLeftLongBench = [&](float bx, float bz) {
+        constexpr float halfL = 1.05f;
+        AppendBoxPart(m, {bx, 0.43f, bz}, {0.21f, 0.032f, halfL}, woodBenchTop, -1.0f);
+        AppendBoxPart(m, {bx, 0.22f, bz}, {0.06f, 0.024f, halfL - 0.14f}, woodBenchLeg, -1.0f);
+        for (float dz : {-0.84f, 0.84f}) {
+            AppendBoxPart(m, {bx - 0.13f, 0.20f, bz + dz}, {0.035f, 0.20f, 0.045f}, woodBenchLeg, -1.0f);
+            AppendBoxPart(m, {bx + 0.13f, 0.20f, bz + dz}, {0.035f, 0.20f, 0.045f}, woodBenchLeg, -1.0f);
+            AppendBoxPart(m, {bx, 0.36f, bz + dz}, {0.16f, 0.026f, 0.035f}, woodBenchLeg, -1.0f);
         }
     };
-    for (float bz : {-2.25f, 0.55f}) {
-        appendGymBench(-3.98f, bz);
-        appendGymBench( 3.98f, bz);
+    for (float bz : {-2.45f, 0.75f}) {
+        appendLeftLongBench(-4.08f, bz);
     }
 
-    // 9. Luminarias suspensas do ginasio acima da mesa
-    for (float z : {-0.9f, 0.9f}) {
-        AppendBoxPart(m, {0.0f, 3.60f, z}, {0.72f, 0.03f, 0.18f}, {0.22f, 0.24f, 0.29f, 1.0f}, -1.0f);
-        AppendBoxPart(m, {0.0f, 3.56f, z}, {0.66f, 0.015f, 0.13f}, windowGlass, -1.0f);
+    auto appendRightBackrestBench = [&](float bx, float bz) {
+        constexpr float halfL = 0.88f;
+        // Assento
+        AppendBoxPart(m, {bx, 0.43f, bz}, {0.22f, 0.032f, halfL}, woodBenchTop, -1.0f);
+        // Travessa inferior de reforco
+        AppendBoxPart(m, {bx, 0.20f, bz}, {0.08f, 0.022f, halfL - 0.14f}, woodBenchLeg, -1.0f);
+        // 4 pernas
+        for (float dz : {-0.72f, 0.72f}) {
+            AppendBoxPart(m, {bx - 0.15f, 0.205f, bz + dz}, {0.034f, 0.205f, 0.038f}, woodBenchLeg, -1.0f);
+            AppendBoxPart(m, {bx + 0.15f, 0.205f, bz + dz}, {0.034f, 0.205f, 0.038f}, woodBenchLeg, -1.0f);
+            // Montantes verticais do encosto no lado da parede (+X)
+            AppendBoxPart(m, {bx + 0.17f, 0.65f, bz + dz}, {0.028f, 0.23f, 0.034f}, woodBenchLeg, -1.0f);
+        }
+        // Prancha horizontal do encosto
+        AppendBoxPart(m, {bx + 0.145f, 0.80f, bz}, {0.024f, 0.085f, halfL}, woodBenchTop, -1.0f);
+    };
+    for (float bz : {-2.40f, 0.55f}) {
+        appendRightBackrestBench(4.02f, bz);
     }
 
     ComputeSmoothNormals(m);
+    return m;
+}
+
+MeshData CreateSunbeamQuads() {
+    MeshData m;
+    // 3 quads volumetricos diagonais saindo das 3 janelas da esquerda (x = -4.4m, y = 2.9m)
+    // descendo em direcao ao piso (x = -1.6m, y = 0.05m), com UVs (0..1, 0..1) e cor #FFF3C4.
+    // Total exato: 12 vertices e 18 indices (6 triangulos).
+    const Vec4 sunBeamGold{1.0f, 243.0f / 255.0f, 196.0f / 255.0f, 1.0f}; // #FFF3C4
+    constexpr float kBeamHalfW = 1.05f;
+    constexpr float kTopX = -4.4f;
+    constexpr float kTopY = 2.9f;
+    constexpr float kBotX = -1.6f;
+    constexpr float kBotY = 0.05f;
+    constexpr float kFloorShiftZ = -0.35f;
+
+    m.vertices.reserve(12);
+    m.indices.reserve(18);
+
+    for (float centerZ : {-3.15f, -0.15f, 2.85f}) {
+        const Vec3 p0{kBotX, kBotY, centerZ + kBeamHalfW + kFloorShiftZ};
+        const Vec3 p1{kBotX, kBotY, centerZ - kBeamHalfW + kFloorShiftZ};
+        const Vec3 p2{kTopX, kTopY, centerZ - kBeamHalfW};
+        const Vec3 p3{kTopX, kTopY, centerZ + kBeamHalfW};
+        const Vec3 normal = Normalized(Cross(p1 - p0, p3 - p0));
+
+        AppendQuad(m, p0, p1, p2, p3, normal, sunBeamGold,
+                   {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f});
+    }
+
     return m;
 }
 

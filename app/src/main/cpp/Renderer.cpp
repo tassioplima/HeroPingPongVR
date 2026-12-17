@@ -130,6 +130,7 @@ struct ShaderSet {
     GLint uFontAtlas = -1;
 
     ShaderProgram uiLine;
+    ShaderProgram sunbeam;
 };
 
 struct PresetVisualTokens {
@@ -200,7 +201,7 @@ PresetVisualTokens GetPresetTokens(VisualPreset preset) {
             {0.075f, 0.045f, 0.065f, 0.20f}, // Tinta anime quente profunda
             {0.847f, 0.604f, 0.322f, 1.0f}, // #D89A52 carvalho-mel vibrante
             {0.965f, 0.918f, 0.824f, 1.0f}, // Paredes creme ensolaradas
-            {0.118f, 0.518f, 0.345f, 1.0f}, // #1E8458 mesa verde-esmeralda saturada
+            {0.114f, 0.455f, 0.322f, 1.0f}, // #1D7452 mesa verde-esmeralda saturada
             {0.988f, 0.992f, 1.000f, 1.0f}, // Linhas ITTF branco nitido
             {0.10f, 0.22f, 0.19f, 0.96f},
             {1.0f, 0.99f, 0.95f, 1.0f},
@@ -330,6 +331,7 @@ void DestroyShaderSet(ShaderSet& set) {
     DestroyProgram(set.speedlines);
     DestroyProgram(set.uiQuad);
     DestroyProgram(set.uiLine);
+    DestroyProgram(set.sunbeam);
     set.compiled = false;
 }
 
@@ -346,10 +348,11 @@ bool CompileShaderSet(ShaderSet& set, bool useMultiview) {
     set.speedlines = LinkProgram(Shaders::kSpeedlinesVert, Shaders::kSpeedlinesFrag, useMultiview, "Speedlines");
     set.uiQuad = LinkProgram(Shaders::kUiQuadVert, Shaders::kUiQuadFrag, useMultiview, "UiQuad");
     set.uiLine = LinkProgram(Shaders::kUiLineVert, Shaders::kUiLineFrag, useMultiview, "UiLine");
+    set.sunbeam = LinkProgram(Shaders::kSunbeamVert, Shaders::kSunbeamFrag, useMultiview, "Sunbeam");
 
     if (!set.toon.id || !set.outline.id || !set.net.id || !set.ribbon.id ||
         !set.shockwave.id || !set.contactShadow.id || !set.speedlines.id ||
-        !set.uiQuad.id || !set.uiLine.id) {
+        !set.uiQuad.id || !set.uiLine.id || !set.sunbeam.id) {
         DestroyShaderSet(set);
         return false;
     }
@@ -469,6 +472,7 @@ struct Renderer::Impl {
     // Malhas estaticas
     GpuMesh dojoFloorMesh;
     GpuMesh dojoWallsMesh;
+    GpuMesh sunbeamMesh;
     GpuMesh boxMesh;
     GpuMesh cylMesh;
     GpuMesh tableTopMesh;
@@ -1159,6 +1163,23 @@ struct Renderer::Impl {
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         }
 
+        // 4a-sunbeams. Feixes volumetricos de sol no ar pelas janelas (apenas YuasaInk)
+        if (isYuasa && sunbeamMesh.vao && sunbeamMesh.indexCount > 0) {
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            obj.uModel = tableWorldBase;
+            obj.uMaterialParams = {0.0f, 0.0f, 0.0f, 0.0f};
+            obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
+            obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
+            PushObjectUbo(obj, false);
+            UseProgramCached(sh.sunbeam.id);
+            if (!sh.multiview && sh.sunbeam.uViewIndex >= 0) {
+                glUniform1i(sh.sunbeam.uViewIndex, viewIndex);
+            }
+            BindVaoCached(sunbeamMesh.vao);
+            glDrawElements(GL_TRIANGLES, sunbeamMesh.indexCount, GL_UNSIGNED_SHORT, nullptr);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
+
         // 4b. Malha da rede procedural analitica
         {
             ObjectUboData netObj{};
@@ -1495,6 +1516,7 @@ bool Renderer::Initialize(const XrCapabilities& caps) {
     // Malhas estaticas do Tamura Dojo, mesa, bola, raquete e 4 oponentes
     impl_->dojoFloorMesh = UploadMesh(MeshBuilder::CreateDojoFloor(11.0f));
     impl_->dojoWallsMesh = UploadMesh(MeshBuilder::CreateArenaDojo());
+    impl_->sunbeamMesh = UploadMesh(MeshBuilder::CreateSunbeamQuads());
     impl_->boxMesh = UploadMesh(MeshBuilder::CreateBox({1.0f, 1.0f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f}));
     impl_->cylMesh = UploadMesh(MeshBuilder::CreateCylinder(1.0f, 2.0f, 12, {0.2f, 0.2f, 0.25f, 1.0f}, true));
     impl_->tableTopMesh = UploadMesh(MeshBuilder::CreateTableTop(kTableHalfWidth, kTableHalfLength, kTableThickness));
@@ -1680,6 +1702,7 @@ void Renderer::Shutdown() {
 
     DestroyMesh(impl_->dojoFloorMesh);
     DestroyMesh(impl_->dojoWallsMesh);
+    DestroyMesh(impl_->sunbeamMesh);
     DestroyMesh(impl_->boxMesh);
     DestroyMesh(impl_->cylMesh);
     DestroyMesh(impl_->tableTopMesh);

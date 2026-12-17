@@ -32,6 +32,7 @@ MeshData CreatePaddleBlade(float rx, float ry, float halfThick,
 MeshData CreateTableTop(float halfW, float halfL, float thickness);
 MeshData CreateNetMesh(float halfW, float height);
 MeshData CreateArenaDojo();
+MeshData CreateSunbeamQuads();
 MeshData CreateUnitQuad();
 
 // Builders adicionais do Tamura Dojo, raquete e oponentes anime (14 ossos rigidos)
