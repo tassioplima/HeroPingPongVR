@@ -141,7 +141,9 @@ private:
     Vec3 glassDropAnchor_{};            // ponto de queda travado (coordenadas da mesa)
     Vec3 glassDropAnchorLast_{};        // ultimo ponto de queda usado (visual)
     float glassXTapTimer_ = 0.0f;       // duplo toque em X volta a seguir a cabeca
-    bool glassPlacing_ = false;         // segurando X: a bola fica na mao para escolher o ponto de queda
+    bool glassPlacing_ = false;
+    bool glassInfinite_ = false;        // toque X liga/desliga as bolas infinitas
+    float glassXHoldSec_ = -1.0f;       // tempo segurando X (-1 = solto); >= 0.22 s pega a bola         // segurando X: a bola fica na mao para escolher o ponto de queda
     uint32_t ballBreakCombo_ = 0;       // alvos quebrados pela mesma tacada
 
     struct ReplayFrame {

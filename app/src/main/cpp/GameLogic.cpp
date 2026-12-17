@@ -262,7 +262,9 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
     glassFeedTimer_ = 0.6f;
     glassBallAirSec_ = 0.0f;
     glassXTapTimer_ = 0.0f;
+    glassXHoldSec_ = -1.0f;
     glassPlacing_ = false;
+    glassInfinite_ = false; // comeca no manual: toque X liga o infinito, segurar X pega a bola
     ballBreakCombo_ = 0;
 
     replayPlaying_ = false;
@@ -301,7 +303,7 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
     } else if (match_.mode == GameMode::TargetSmash) {
         match_.server = MatchSide::Player;
         SpawnTargetWave(h);
-        SetBanner(match_, "LEVEL 1: BOTTLES & CANS - X LOCKS DROP");
+        SetBanner(match_, "TAP X: INFINITE BALLS / HOLD X: GRAB BALL");
     } else if (match_.mode == GameMode::SuperhotTime) {
         SetBanner(match_, "SUPERHOT TIME - MOVE TO PLAY!");
     } else {
@@ -2273,65 +2275,95 @@ void GameLogic::Update(
                 wasUiBlocked_ = false;
             }
 
-            // BREAK GLASS - posicionar a bola: SEGURAR X (botao de baixo da mao livre) pega a bola na mao;
-            // leve ate onde quiser e SOLTE: o ponto fica travado e as bolas infinitas caem dali.
-            // Dois toques rapidos em X voltam ao ponto automatico (ao lado da mao dominante).
+            // BREAK GLASS - botao X (de baixo, mao livre):
+            //   TOQUE rapido  -> liga/desliga as BOLAS INFINITAS (caem devagar do ultimo ponto onde voce soltou)
+            //   SEGURAR       -> a bola vem para a mao; ao SOLTAR ela sai com o movimento da mao (do seu jeito).
+            //                    Com o infinito ligado, esse lugar vira o ponto de queda das proximas.
             if (match_.mode == GameMode::TargetSmash) {
-                glassXTapTimer_ = std::max(0.0f, glassXTapTimer_ - dt);
+                constexpr float kHoldToGrabSec = 0.22f;
                 const HandInput& lockHand = settings.oneControllerMode ? domHand : offHand;
                 const Hand lockHapticHand = settings.oneControllerMode ? settings.dominantHand
                     : (settings.dominantHand == Hand::Right ? Hand::Left : Hand::Right);
                 const Vec3 handBallPos = lockHand.tracked
                     ? tableTransform_.StageToTable(lockHand.gripPos) + Vec3{0.0f, 0.06f, 0.0f}
                     : Vec3{};
+                auto pulse = [&](float amp, float dur, float hz) {
+                    HapticPulse hp{};
+                    hp.hand = lockHapticHand;
+                    hp.amplitude = amp;
+                    hp.durationSec = dur;
+                    hp.frequencyHz = hz;
+                    PushHaptic(outAudioHaptics, hp);
+                };
+                const float gScale = (settings.glassDropSpeed == 0) ? 0.40f
+                                   : (settings.glassDropSpeed == 1) ? 0.22f : 1.0f;
+
                 if (lockHand.tracked && lockHand.primaryBtnJustPressed) {
-                    if (glassXTapTimer_ > 0.0f) {
-                        // duplo toque: volta ao automatico
-                        glassDropLocked_ = false;
-                        glassPlacing_ = false;
-                        glassXTapTimer_ = 0.0f;
-                        glassFeedTimer_ = std::min(glassFeedTimer_, 0.15f);
-                        SetBanner(match_, "DROP POINT: AUTO");
+                    glassXHoldSec_ = 0.0f;
+                }
+                if (glassXHoldSec_ >= 0.0f) {
+                    if (lockHand.tracked && lockHand.primaryBtnDown) {
+                        glassXHoldSec_ += dt;
+                        if (!glassPlacing_ && glassXHoldSec_ >= kHoldToGrabSec) {
+                            glassPlacing_ = true;
+                            SetBanner(match_, "GOT THE BALL - RELEASE X TO DROP/THROW");
+                            pulse(0.30f, 0.025f, 150.0f);
+                        }
                     } else {
-                        glassPlacing_ = true;
-                        glassXTapTimer_ = 0.40f;
-                        SetBanner(match_, "MOVE THE BALL - RELEASE X TO SET");
-                        HapticPulse grabHp{};
-                        grabHp.hand = lockHapticHand;
-                        grabHp.amplitude = 0.30f;
-                        grabHp.durationSec = 0.025f;
-                        grabHp.frequencyHz = 150.0f;
-                        PushHaptic(outAudioHaptics, grabHp);
+                        if (!glassPlacing_) {
+                            // Toque rapido: liga/desliga o infinito
+                            glassInfinite_ = !glassInfinite_;
+                            if (glassInfinite_) {
+                                glassFeedTimer_ = 0.0f;
+                                SetBanner(match_, "INFINITE BALLS ON (TAP X = OFF)");
+                                pulse(0.45f, 0.035f, 170.0f);
+                            } else {
+                                SetBanner(match_, "INFINITE OFF - HOLD X TO GRAB A BALL");
+                                pulse(0.25f, 0.020f, 120.0f);
+                            }
+                        } else if (lockHand.tracked) {
+                            // Soltou a bola segurada: sai com a velocidade da mao (soltar = cai, jogar = voa)
+                            glassPlacing_ = false;
+                            Vec3 throwVel = tableTransform_.StageToTableDir(lockHand.linearVel);
+                            const float tv = Length(throwVel);
+                            if (tv > 8.0f) {
+                                throwVel *= 8.0f / tv;
+                            }
+                            physics_.ResetBall(ball_, handBallPos, throwVel, {});
+                            ball_.gravityScale = gScale;
+                            ExtinguishBallFire(ball_);
+                            gFireEmberAccum = 0.0f;
+                            ClearTrail();
+                            match_.phase = RallyPhase::ServeToss;
+                            match_.lastHitter = MatchSide::Player;
+                            match_.netTouchedOnServe = false;
+                            match_.bouncesOnCurrentSide = 0;
+                            glassBallAirSec_ = 0.0f;
+                            ballBreakCombo_ = 0;
+                            glassDropAnchorLast_ = handBallPos;
+                            // o lugar onde soltou vira o ponto de queda das bolas infinitas
+                            glassDropLocked_ = true;
+                            glassDropAnchor_ = handBallPos;
+                            glassDropAnchor_.y = Clamp(glassDropAnchor_.y, tableH + 0.10f, 2.20f);
+                            SetBanner(match_, glassInfinite_ ? "DROP POINT SET - INFINITE BALLS" : "YOUR BALL - HIT IT!");
+                            pulse(0.40f, 0.030f, 170.0f);
+                        } else {
+                            glassPlacing_ = false;
+                        }
+                        glassXHoldSec_ = -1.0f;
                     }
                 }
                 if (glassPlacing_) {
-                    if (lockHand.tracked && lockHand.primaryBtnDown) {
-                        // Bola presa na mao enquanto escolhe o ponto (a bola anterior some)
-                        ball_.pos = handBallPos;
-                        ball_.vel = {};
-                        ball_.spinRadPerSec = {};
-                        ball_.active = true;
-                        ball_.heldForServe = true;
-                        ExtinguishBallFire(ball_);
-                        ClearTrail();
-                        match_.phase = RallyPhase::WaitingForServe;
-                        glassFeedTimer_ = 0.0f;
-                    } else {
-                        glassPlacing_ = false;
-                        glassDropLocked_ = true;
-                        glassDropAnchor_ = lockHand.tracked ? handBallPos : glassDropAnchorLast_;
-                        glassDropAnchor_.y = Clamp(glassDropAnchor_.y, tableH + 0.10f, 2.20f);
-                        ball_.active = false;
-                        ball_.heldForServe = false;
-                        glassFeedTimer_ = 0.0f; // a primeira ja cai do ponto escolhido
-                        SetBanner(match_, "INFINITE BALLS! (HOLD X MOVE, 2x X AUTO)");
-                        HapticPulse lockHp{};
-                        lockHp.hand = lockHapticHand;
-                        lockHp.amplitude = 0.45f;
-                        lockHp.durationSec = 0.035f;
-                        lockHp.frequencyHz = 170.0f;
-                        PushHaptic(outAudioHaptics, lockHp);
-                    }
+                    // Bola presa na mao (a anterior some), alimentador pausado
+                    ball_.pos = handBallPos;
+                    ball_.vel = {};
+                    ball_.spinRadPerSec = {};
+                    ball_.active = true;
+                    ball_.heldForServe = true;
+                    ExtinguishBallFire(ball_);
+                    ClearTrail();
+                    match_.phase = RallyPhase::WaitingForServe;
+                    glassFeedTimer_ = 0.0f;
                 }
             }
 
@@ -2370,6 +2402,10 @@ void GameLogic::Update(
                     }
                 } else if (match_.mode == GameMode::TargetSmash && glassPlacing_) {
                     // segurando X: bola na mao, alimentador pausado
+                } else if (match_.mode == GameMode::TargetSmash && !glassInfinite_) {
+                    // infinito desligado: so a bola que voce pega segurando X
+                    ball_.active = false;
+                    ball_.heldForServe = false;
                 } else if (match_.mode == GameMode::TargetSmash) {
                     // Bola infinita: cai sozinha do ponto de queda (ao lado da mao dominante ou travado com X)
                     ball_.active = false;
@@ -2906,7 +2942,7 @@ void GameLogic::Update(
         }
     }
     outScene.hideOpponent = (match_.mode == GameMode::TargetSmash);
-    if (match_.mode == GameMode::TargetSmash && glassDropLocked_) {
+    if (match_.mode == GameMode::TargetSmash && glassDropLocked_ && glassInfinite_) {
         const Vec3 a = tableTransform_.TableToStage(glassDropAnchor_);
         outScene.glassDropAnchor = {a.x, a.y, a.z, 1.0f};
     } else {
