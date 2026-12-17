@@ -131,6 +131,13 @@ struct ShaderSet {
 
     ShaderProgram uiLine;
     ShaderProgram sunbeam;
+
+    ShaderProgram fireBall;
+    GLint uFireTime = -1;
+    GLint uFireIntensity = -1;
+    GLint uFireTailMode = -1;
+    GLint uFireCoreColor = -1;
+    GLint uFireFlameColor = -1;
 };
 
 struct PresetVisualTokens {
@@ -332,6 +339,12 @@ void DestroyShaderSet(ShaderSet& set) {
     DestroyProgram(set.uiQuad);
     DestroyProgram(set.uiLine);
     DestroyProgram(set.sunbeam);
+    DestroyProgram(set.fireBall);
+    set.uFireTime = -1;
+    set.uFireIntensity = -1;
+    set.uFireTailMode = -1;
+    set.uFireCoreColor = -1;
+    set.uFireFlameColor = -1;
     set.compiled = false;
 }
 
@@ -349,10 +362,11 @@ bool CompileShaderSet(ShaderSet& set, bool useMultiview) {
     set.uiQuad = LinkProgram(Shaders::kUiQuadVert, Shaders::kUiQuadFrag, useMultiview, "UiQuad");
     set.uiLine = LinkProgram(Shaders::kUiLineVert, Shaders::kUiLineFrag, useMultiview, "UiLine");
     set.sunbeam = LinkProgram(Shaders::kSunbeamVert, Shaders::kSunbeamFrag, useMultiview, "Sunbeam");
+    set.fireBall = LinkProgram(Shaders::kFireBallVert, Shaders::kFireBallFrag, useMultiview, "FireBall");
 
     if (!set.toon.id || !set.outline.id || !set.net.id || !set.ribbon.id ||
         !set.shockwave.id || !set.contactShadow.id || !set.speedlines.id ||
-        !set.uiQuad.id || !set.uiLine.id || !set.sunbeam.id) {
+        !set.uiQuad.id || !set.uiLine.id || !set.sunbeam.id || !set.fireBall.id) {
         DestroyShaderSet(set);
         return false;
     }
@@ -363,6 +377,11 @@ bool CompileShaderSet(ShaderSet& set, bool useMultiview) {
     set.uTrailState = glGetUniformLocation(set.ribbon.id, "uTrailState");
     set.uSpeedlineParams = glGetUniformLocation(set.speedlines.id, "uSpeedlineParams");
     set.uFontAtlas = glGetUniformLocation(set.uiQuad.id, "uFontAtlas");
+    set.uFireTime = glGetUniformLocation(set.fireBall.id, "uTime");
+    set.uFireIntensity = glGetUniformLocation(set.fireBall.id, "uIntensity");
+    set.uFireTailMode = glGetUniformLocation(set.fireBall.id, "uTailMode");
+    set.uFireCoreColor = glGetUniformLocation(set.fireBall.id, "uCoreColor");
+    set.uFireFlameColor = glGetUniformLocation(set.fireBall.id, "uFlameColor");
 
     set.compiled = true;
     return true;
@@ -873,9 +892,17 @@ struct Renderer::Impl {
         // 1b. Bola 40+ ABS (matType = 4: Selective Color no MangaBW + brilho flamejante no YuasaInk)
         const Mat4 ballModel = Mat4::TRS(scene.ballStage.pos, scene.ballStage.visualRot);
         if (scene.ballStage.active || scene.ballStage.heldForServe) {
+            Vec4 ballBaseTint = tokens.ballColor;
             Vec4 ballGlowCol = tokens.ballColor;
             float ballGlowPower = 0.0f;
-            if (isYuasa) {
+            float ballRim = isYuasa ? 0.48f : 0.18f;
+            if (scene.ballStage.active && scene.ballStage.onFire) {
+                const float fireInt = Clamp(std::max(scene.ballStage.fireIntensity, 0.45f), 0.0f, 1.0f);
+                ballBaseTint = {1.00f, 0.94f, 0.65f, 1.0f};
+                ballGlowCol = {1.00f, 0.60f, 0.12f, 1.0f};
+                ballGlowPower = 0.85f + 0.55f * fireInt;
+                ballRim = 0.78f;
+            } else if (isYuasa) {
                 if (scene.trailSpinClass == SpinClass::Topspin) {
                     ballGlowCol = (scene.speedLinesIntensity > 0.25f)
                         ? Vec4{1.00f, 0.44f, 0.06f, 1.0f}
@@ -893,9 +920,9 @@ struct Renderer::Impl {
                 ballGlowPower = 0.24f;
             }
             obj.uModel = ballModel;
-            obj.uMaterialParams = {4.0f, isYuasa ? 0.48f : 0.18f, 0.0f, ballGlowPower};
+            obj.uMaterialParams = {4.0f, ballRim, 0.0f, ballGlowPower};
             obj.uAccentColor = ballGlowCol;
-            obj.uBaseTint = tokens.ballColor;
+            obj.uBaseTint = ballBaseTint;
             DrawMeshToon(sh, ballMesh, obj, false, viewIndex);
         }
 
@@ -1282,6 +1309,13 @@ struct Renderer::Impl {
                 break;
             }
 
+            if (scene.ballStage.active && scene.ballStage.onFire) {
+                halfWidth = std::max(halfWidth, 0.013f) * 1.55f;
+                mode = 2.0f; // Pincelada flamejante anime
+                headCol = {1.00f, 0.48f, 0.05f, 0.95f};
+                tailCol = {0.90f, 0.14f, 0.02f, 0.30f};
+            }
+
             // Assumimos trailPointsStage[0] = mais antigo ou mais novo?
             // Calculamos tangente de forma simetrica independente da direcao,
             // e tratamos [count - 1] como cabeca (perto da bola) se estiver mais perto de ballStage.pos!
@@ -1438,6 +1472,65 @@ struct Renderer::Impl {
             }
             BindVaoCached(uiLineVao);
             glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(segCount));
+        }
+
+        // 4e-fire. Blazing Fireball 3D Aura + Cauda em Cometa (Additive Blending)
+        if (scene.ballStage.active && scene.ballStage.onFire &&
+            ballMesh.vao && ballMesh.indexCount > 0) {
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            glDepthMask(GL_FALSE);
+            glDepthFunc(GL_LESS);
+            glEnable(GL_CULL_FACE);
+            glCullFace(GL_BACK);
+
+            UseProgramCached(sh.fireBall.id);
+            if (!sh.multiview && sh.fireBall.uViewIndex >= 0) {
+                glUniform1i(sh.fireBall.uViewIndex, viewIndex);
+            }
+
+            const float fireTime = std::fmod(timeSec, 628.3185f);
+            const float fireInt = Clamp(std::max(scene.ballStage.fireIntensity, 0.40f), 0.0f, 1.0f);
+            if (sh.uFireTime >= 0) glUniform1f(sh.uFireTime, fireTime);
+            if (sh.uFireIntensity >= 0) glUniform1f(sh.uFireIntensity, fireInt);
+            if (sh.uFireCoreColor >= 0) glUniform4f(sh.uFireCoreColor, 1.00f, 0.969f, 0.753f, 1.0f);
+            if (sh.uFireFlameColor >= 0) glUniform4f(sh.uFireFlameColor, 1.00f, 0.478f, 0.00f, 0.92f);
+
+            BindVaoCached(ballMesh.vao);
+
+            const float speed = Length(scene.ballStage.vel);
+            const bool moving = (speed > 0.25f);
+            const Vec3 velDir = moving ? (scene.ballStage.vel / speed) : Vec3{0.0f, 1.0f, 0.0f};
+
+            // Camada 1: Halo de chamas envolvendo a bola (esfera ballMesh ja tem raio kBallRadius)
+            const Quat haloRot = moving
+                ? QuatAimDir({0.0f, 0.0f, 1.0f}, -velDir)
+                : Quat::Identity();
+            const Vec3 haloScale = moving
+                ? Vec3{1.55f, 1.55f, 1.88f}
+                : Vec3{1.55f, 1.82f, 1.55f};
+            obj.uModel = Mat4::TRS(scene.ballStage.pos, haloRot, haloScale);
+            obj.uMaterialParams = {0.0f, 0.0f, 0.0f, 0.0f};
+            obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
+            obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
+            PushObjectUbo(obj, false);
+            if (sh.uFireTailMode >= 0) glUniform1f(sh.uFireTailMode, 0.0f);
+            glDrawElements(GL_TRIANGLES, ballMesh.indexCount, GL_UNSIGNED_SHORT, nullptr);
+
+            // Camada 2: Cauda de fogo em cometa alinhada a velocidade
+            if (moving) {
+                const float speedFactor = Clamp((speed - 1.5f) / 14.0f, 0.0f, 1.0f);
+                const Vec3 tailPos = scene.ballStage.pos - velDir * 0.055f;
+                const Quat tailRot = QuatAimDir({0.0f, 0.0f, 1.0f}, velDir);
+                const Vec3 tailScale{1.25f, 1.25f, 2.6f + speedFactor * 3.0f};
+                obj.uModel = Mat4::TRS(tailPos, tailRot, tailScale);
+                PushObjectUbo(obj, false);
+                if (sh.uFireTailMode >= 0) glUniform1f(sh.uFireTailMode, 1.0f);
+                glDrawElements(GL_TRIANGLES, ballMesh.indexCount, GL_UNSIGNED_SHORT, nullptr);
+            }
+
+            glDisable(GL_CULL_FACE);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glDepthMask(GL_TRUE);
         }
 
         // 4f. Manga Speedlines Perifericas (ultimo overlay 3D, zero enjoo VR)

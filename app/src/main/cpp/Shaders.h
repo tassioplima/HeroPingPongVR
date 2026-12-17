@@ -1213,5 +1213,140 @@ void main() {
 }
 )GLSL";
 
+// ============================================================================
+// 9. Blazing Fireball Shader (Anime Comet Aura & Tail, Additive Pass)
+// ============================================================================
+inline constexpr const char* kFireBallVert = R"GLSL(
+#ifdef USE_MULTIVIEW
+#extension GL_OVR_multiview2 : require
+layout(num_views = 2) in;
+#define HPP_VIEW_ID uint(gl_ViewID_OVR)
+#else
+uniform int uViewIndex;
+#define HPP_VIEW_ID uint(uViewIndex)
+#endif
+
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+
+layout(std140, binding = 1) uniform ScenePresetUBO {
+    mat4 uViewProj[2];
+    vec4 uEyePos[2];
+    vec4 uLightDir;
+    vec4 uPresetParams;
+    vec4 uShadowTint;
+    vec4 uInkColor;
+    vec4 uSelectiveFlags;
+};
+
+layout(std140, binding = 2) uniform ObjectUBO {
+    mat4 uModel;
+    vec4 uMaterialParams;
+    vec4 uAccentColor;
+    vec4 uBaseTint;
+    mat4 uJointMats[14];
+};
+
+uniform mediump float uTime;
+uniform mediump float uIntensity;
+uniform mediump float uTailMode;
+
+out vec3 vWorldPos;
+out vec3 vWorldNormal;
+out vec3 vLocalNormal;
+flat out uint vViewID;
+
+void main() {
+    vec3 n = normalize(aNormal);
+    mediump float t = uTime * 18.0;
+    mediump float flicker = sin(n.x * 10.0 + t) * cos(n.y * 9.0 - t * 0.87)
+                          + 0.5 * sin(n.z * 12.0 + t * 1.23);
+    mediump float tailMask = (uTailMode > 0.5) ? smoothstep(0.92, -0.75, n.z) : 1.0;
+    mediump float dispScale = length(aPos) * 0.14 * clamp(uIntensity, 0.25, 1.25) * tailMask;
+    vec3 displacedPos = aPos + n * (flicker * dispScale);
+
+    vec4 wp = uModel * vec4(displacedPos, 1.0);
+    vWorldPos = wp.xyz;
+    mat3 m = mat3(uModel);
+    vec3 invScaleSq = vec3(
+        1.0 / max(dot(m[0], m[0]), 1e-6),
+        1.0 / max(dot(m[1], m[1]), 1e-6),
+        1.0 / max(dot(m[2], m[2]), 1e-6)
+    );
+    vWorldNormal = normalize(m * (n * invScaleSq));
+    vLocalNormal = n;
+    vViewID = HPP_VIEW_ID;
+
+    gl_Position = uViewProj[HPP_VIEW_ID] * wp;
+}
+)GLSL";
+
+inline constexpr const char* kFireBallFrag = R"GLSL(
+precision mediump float;
+
+in vec3 vWorldPos;
+in vec3 vWorldNormal;
+in vec3 vLocalNormal;
+flat in uint vViewID;
+
+layout(std140, binding = 1) uniform ScenePresetUBO {
+    mat4 uViewProj[2];
+    vec4 uEyePos[2];
+    vec4 uLightDir;
+    vec4 uPresetParams;
+    vec4 uShadowTint;
+    vec4 uInkColor;
+    vec4 uSelectiveFlags;
+};
+
+uniform mediump float uTime;
+uniform mediump float uIntensity;
+uniform mediump float uTailMode;
+uniform mediump vec4 uCoreColor;
+uniform mediump vec4 uFlameColor;
+
+out vec4 fragColor;
+
+vec3 srgbToLinear(vec3 c) {
+    return pow(max(c, vec3(0.0)), vec3(2.2));
+}
+
+void main() {
+    vec3 N = normalize(vWorldNormal);
+    vec3 V = normalize(uEyePos[vViewID].xyz - vWorldPos);
+    float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+
+    vec3 p = normalize(vLocalNormal);
+    float scroll = uTime * 14.0;
+    float flowAxis = (uTailMode > 0.5) ? p.z : -p.y;
+    float w1 = sin(p.x * 8.0 + scroll + p.z * 4.5);
+    float w2 = cos(p.y * 8.5 - scroll * 0.9 + p.x * 3.5);
+    float w3 = sin((p.x - p.y) * 6.5 + flowAxis * 9.5 + scroll * 1.25);
+    float flameNoise = clamp(0.52 + 0.26 * (w1 * w2) + 0.22 * w3, 0.0, 1.0);
+
+    float intensity = clamp(uIntensity, 0.0, 1.0);
+    float heat;
+    float alpha;
+    if (uTailMode > 0.5) {
+        float headToTail = clamp(p.z * 0.5 + 0.5, 0.0, 1.0);
+        float edgeSoft = pow(ndotv, 1.15);
+        float tailLick = smoothstep(0.02, 0.48, headToTail + (flameNoise - 0.5) * 0.30);
+        heat = clamp(headToTail * 0.62 + ndotv * 0.32 + (flameNoise - 0.5) * 0.42, 0.0, 1.0);
+        alpha = edgeSoft * tailLick * (0.60 + 0.40 * flameNoise) * intensity * uFlameColor.a;
+    } else {
+        float edgeSoft = pow(ndotv, 1.30);
+        heat = clamp(ndotv * 0.72 + flameNoise * 0.48 - 0.12, 0.0, 1.0);
+        alpha = edgeSoft * (0.52 + 0.48 * flameNoise) * intensity * uFlameColor.a;
+    }
+
+    vec3 redEdge = vec3(0.902, 0.118, 0.0); // #E61E00
+    vec3 fireCol = mix(redEdge, uFlameColor.rgb, smoothstep(0.10, 0.52, heat));
+    fireCol = mix(fireCol, uCoreColor.rgb, smoothstep(0.55, 0.90, heat));
+    float hdrGlow = 1.0 + 0.45 * smoothstep(0.55, 0.95, heat) * intensity;
+
+    fragColor = vec4(srgbToLinear(fireCol) * hdrGlow, clamp(alpha, 0.0, 1.0));
+}
+)GLSL";
+
 } // namespace Shaders
 } // namespace hpp

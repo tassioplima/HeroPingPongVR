@@ -387,7 +387,8 @@ enum class AudioCueType : uint8_t {
     UiHover = 9,
     UiClick = 10,
     MatchVictory = 11,
-    GlassShatter = 12
+    GlassShatter = 12,
+    HeroSparkFire = 13
 };
 
 // ============================================================================
@@ -573,6 +574,8 @@ struct BallState {
     Quat visualRot = Quat::Identity();
     bool active = false;
     bool heldForServe = false;
+    bool onFire = false;
+    float fireIntensity = 0.0f;
 };
 
 enum class PhysicsEventType : uint8_t {

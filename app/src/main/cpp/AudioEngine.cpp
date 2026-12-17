@@ -83,6 +83,21 @@ struct Voice {
     float bqA2 = 0.0f;
     float bqZ1 = 0.0f;
     float bqZ2 = 0.0f;
+
+    // Síntese dedicada para HeroSparkFire (faíscas 0..150 ms + ignição whoosh-fwoom 0..420 ms)
+    bool useHeroSparkFire = false;
+    float voiceSampleRate = 48000.0f;
+    uint32_t sparkEndSamples = 0;
+    float sparkNoiseAmp = 0.0f;
+    float sparkNoiseEnv = 0.0f;
+    float sparkNoiseDecay = 0.0f;
+    dsp::SvfFilter sparkHpFilter{};
+
+    float flameNoiseAmp = 0.0f;
+    uint32_t flameAttackSamples = 1;
+    uint32_t flamePeakSamples = 1;
+    float flameCrackleSmooth = 1.0f;
+    dsp::SvfFilter flameBpFilter{};
 };
 
 void ResetVoice(Voice& v) {
@@ -113,6 +128,18 @@ void ResetVoice(Voice& v) {
     v.noiseAttackSamples = 1;
     v.bqB0 = v.bqB1 = v.bqB2 = v.bqA1 = v.bqA2 = 0.0f;
     v.bqZ1 = v.bqZ2 = 0.0f;
+    v.useHeroSparkFire = false;
+    v.voiceSampleRate = 48000.0f;
+    v.sparkEndSamples = 0;
+    v.sparkNoiseAmp = 0.0f;
+    v.sparkNoiseEnv = 0.0f;
+    v.sparkNoiseDecay = 0.0f;
+    v.sparkHpFilter.Reset();
+    v.flameNoiseAmp = 0.0f;
+    v.flameAttackSamples = 1;
+    v.flamePeakSamples = 1;
+    v.flameCrackleSmooth = 1.0f;
+    v.flameBpFilter.Reset();
 }
 
 inline float DecayFromTau(float tauSec, float sr) {
@@ -159,6 +186,7 @@ void TriggerVoice(Voice& v, const AudioTrigger& t, float sr, uint32_t seed) {
     ResetVoice(v);
     v.active = true;
     v.cue = t.cue;
+    v.voiceSampleRate = std::max(8000.0f, sr);
     v.rngState = seed ^ (static_cast<uint32_t>(t.cue) * 2654435761u);
     if (v.rngState == 0) v.rngState = 0x13579BDFu;
 
@@ -182,7 +210,8 @@ void TriggerVoice(Voice& v, const AudioTrigger& t, float sr, uint32_t seed) {
         case AudioCueType::NetClip:
         case AudioCueType::FloorBounce:
         case AudioCueType::SmashImpact:
-        case AudioCueType::GlassShatter: {
+        case AudioCueType::GlassShatter:
+        case AudioCueType::HeroSparkFire: {
             constexpr float kRefDist = 0.85f;
             distAtten = Clamp(kRefDist / (kRefDist + 0.55f * std::max(0.0f, distM - kRefDist)),
                               0.15f, 1.0f);
@@ -392,6 +421,42 @@ void TriggerVoice(Voice& v, const AudioTrigger& t, float sr, uint32_t seed) {
             v.totalSamples = MsToSamples(320.0f, sr);
             break;
         }
+
+        case AudioCueType::HeroSparkFire: {
+            cueGain = 0.68f + 0.32f * intensity;
+            v.useHeroSparkFire = true;
+
+            // 1) Faíscas elétricas/incandescentes (0..150 ms): 4 pings/chirps metálicos rápidos (3200..6800 Hz)
+            const float p1Var = 1.0f + 0.04f * NextWhiteNoise(v.rngState);
+            const float p2Var = 1.0f + 0.04f * NextWhiteNoise(v.rngState);
+            const float p3Var = 1.0f + 0.04f * NextWhiteNoise(v.rngState);
+
+            SetPartial(v, 0, 3550.0f * pitchVar, 0.34f, 0.0085f, 0.0f, 0.25f, sr);
+            v.usePitchSweep0 = true;
+            v.sweepSamples = MsToSamples(18.0f, sr);
+            v.sweepStartInc = kTwoPi * (3550.0f * pitchVar) / sr;
+            v.sweepEndInc = kTwoPi * (2550.0f * pitchVar) / sr;
+
+            SetPartial(v, 1, 4650.0f * p1Var, 0.30f, 0.0065f, 18.0f, 0.25f, sr);
+            SetPartial(v, 2, 5750.0f * p2Var, 0.28f, 0.0055f, 44.0f, 0.25f, sr);
+            SetPartial(v, 3, 6650.0f * p3Var, 0.25f, 0.0050f, 76.0f, 0.25f, sr);
+
+            // Micro-estalos de ruído em alta frequência (0..150 ms)
+            v.sparkEndSamples = MsToSamples(150.0f, sr);
+            v.sparkNoiseAmp = 0.42f * (0.65f + 0.35f * intensity);
+            v.sparkNoiseEnv = 1.0f;
+            v.sparkNoiseDecay = DecayFromTau(0.045f, sr);
+            v.sparkHpFilter.SetCoeffs(4800.0f, 1.15f, sr);
+
+            // 2) Ignição de fogo "WHOOSH-FWOOM!" (0..420 ms): banda-passante varrendo 200 -> 980 -> 300 Hz
+            v.totalSamples = MsToSamples(420.0f, sr);
+            v.flameAttackSamples = MsToSamples(24.0f, sr);
+            v.flamePeakSamples = MsToSamples(118.0f, sr);
+            v.flameNoiseAmp = 0.85f * (0.60f + 0.40f * intensity);
+            v.flameCrackleSmooth = 1.0f;
+            v.flameBpFilter.SetCoeffs(200.0f, 1.50f, sr);
+            break;
+        }
     }
 
     const float finalGain = cueGain * distAtten;
@@ -456,6 +521,52 @@ inline float SynthesizeVoiceSample(Voice& v) {
 
         sum += bp * v.noiseAmp * v.noiseEnv * nAttack;
         v.noiseEnv *= v.noiseDecay;
+    }
+
+    if (v.useHeroSparkFire) {
+        if (sIdx < v.sparkEndSamples) {
+            const float rawSpark = NextWhiteNoise(v.rngState);
+            const float sparkBurst = (std::fabs(rawSpark) > 0.90f) ? (rawSpark * 1.45f) : (rawSpark * 0.65f);
+            const float hpSpark = v.sparkHpFilter.ProcessHighpass(sparkBurst);
+
+            float sparkGate = 1.0f;
+            const uint32_t fadeStart = (v.sparkEndSamples * 3u) / 4u;
+            if (sIdx >= fadeStart && v.sparkEndSamples > fadeStart) {
+                sparkGate = static_cast<float>(v.sparkEndSamples - sIdx) /
+                            static_cast<float>(v.sparkEndSamples - fadeStart);
+            }
+            sum += hpSpark * v.sparkNoiseAmp * v.sparkNoiseEnv * sparkGate;
+            v.sparkNoiseEnv *= v.sparkNoiseDecay;
+        }
+
+        if ((sIdx & 7u) == 0u) {
+            float fc = 300.0f;
+            if (sIdx < v.flamePeakSamples) {
+                const float tUp = static_cast<float>(sIdx) / static_cast<float>(v.flamePeakSamples);
+                fc = 200.0f * std::pow(980.0f / 200.0f, Clamp(tUp, 0.0f, 1.0f));
+            } else {
+                const uint32_t downDenom = std::max<uint32_t>(1u, v.totalSamples - v.flamePeakSamples);
+                const float tDown = static_cast<float>(sIdx - v.flamePeakSamples) / static_cast<float>(downDenom);
+                fc = 980.0f * std::pow(300.0f / 980.0f, Clamp(tDown, 0.0f, 1.0f));
+            }
+            v.flameBpFilter.SetCoeffs(fc, 1.50f, v.voiceSampleRate);
+        }
+
+        const float flameRaw = NextWhiteNoise(v.rngState);
+        v.flameCrackleSmooth = Clamp(
+            0.985f * v.flameCrackleSmooth + 0.015f * (0.95f + 0.45f * flameRaw),
+            0.55f,
+            1.35f);
+        const float flameExcite = flameRaw * v.flameCrackleSmooth + ((flameRaw > 0.93f) ? 0.35f : 0.0f);
+        const float bpFlame = v.flameBpFilter.ProcessBandpass(flameExcite);
+
+        const float fAttack = (sIdx < v.flameAttackSamples)
+            ? (static_cast<float>(sIdx + 1u) / static_cast<float>(v.flameAttackSamples))
+            : 1.0f;
+        const float normT = static_cast<float>(sIdx) / static_cast<float>(v.totalSamples);
+        const float tailEnv = std::exp(-2.6f * std::max(0.0f, normT - 0.14f));
+        const float flameOut = std::tanh(bpFlame * 2.2f) * 0.72f;
+        sum += flameOut * v.flameNoiseAmp * fAttack * tailEnv;
     }
 
     // Fade-out de segurança nos últimos 64 samples para evitar clique de truncamento
@@ -593,7 +704,8 @@ struct AudioEngine::Impl {
                 if (trig.cue == AudioCueType::PaddleHit) {
                     self->sfxEnv = std::max(self->sfxEnv, 0.18f * sfxDuckScale);
                 } else if (trig.cue == AudioCueType::SmashImpact ||
-                           trig.cue == AudioCueType::GlassShatter) {
+                           trig.cue == AudioCueType::GlassShatter ||
+                           trig.cue == AudioCueType::HeroSparkFire) {
                     self->sfxEnv = std::max(self->sfxEnv, 0.48f * sfxDuckScale);
                 } else if (trig.cue == AudioCueType::PointWin ||
                            trig.cue == AudioCueType::PointLose ||

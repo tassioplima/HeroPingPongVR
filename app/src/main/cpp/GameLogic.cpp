@@ -99,6 +99,35 @@ inline bool SegmentIntersectsAABB(const Vec3& p0, const Vec3& p1, const Vec3& bM
     return true;
 }
 
+inline void ExtinguishBallFire(BallState& ball) {
+    ball.onFire = false;
+    ball.fireIntensity = 0.0f;
+}
+
+ShatterShard& AcquireShardSlot(std::array<ShatterShard, kMaxShatterShards>& shards) {
+    uint32_t slot = 0;
+    float oldestAge = -1.0f;
+    for (uint32_t i = 0; i < kMaxShatterShards; ++i) {
+        if (!shards[i].active) {
+            slot = i;
+            break;
+        }
+        if (shards[i].ageSec > oldestAge) {
+            oldestAge = shards[i].ageSec;
+            slot = i;
+        }
+    }
+    return shards[slot];
+}
+
+struct ReplayFireState {
+    bool onFire = false;
+    float fireIntensity = 0.0f;
+};
+
+std::array<ReplayFireState, 240> gReplayFireBuf{};
+float gFireEmberAccum = 0.0f;
+
 } // namespace
 
 float GameLogic::NextRand01() {
@@ -156,6 +185,7 @@ void GameLogic::Initialize(const GameSettings& settings) {
 }
 
 void GameLogic::ResetMatch(const GameSettings& settings) {
+    static_assert(gReplayFireBuf.size() == kReplayCapacity, "gReplayFireBuf size mismatch");
     const bool modeChanged = (match_.mode != settings.gameMode);
     const float h = Clamp(settings.tableHeight, 0.65f, 0.90f);
     ai_.Reset(settings.opponent, h);
@@ -198,6 +228,8 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
     physics_.ResetBall(ball_, {0.0f, h + 0.25f, 1.25f}, {}, {});
     ball_.active = false;
     ball_.heldForServe = false;
+    ExtinguishBallFire(ball_);
+    gFireEmberAccum = 0.0f;
 
     ClearTrail();
     speedLinesIntensity_ = 0.0f;
@@ -230,6 +262,7 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
     if (modeChanged) {
         replayWriteIdx_ = 0;
         replayCount_ = 0;
+        gReplayFireBuf.fill({});
     }
     match_.replayPlaying = false;
     match_.replayAvailable = (replayCount_ >= 12);
@@ -387,6 +420,8 @@ void GameLogic::AwardPoint(MatchSide winner, const char* reason, const GameSetti
     if (!IsMatchRulesMode(match_.mode)) {
         ball_.active = false;
         ball_.heldForServe = false;
+        ExtinguishBallFire(ball_);
+        gFireEmberAccum = 0.0f;
         ClearTrail();
         match_.currentRally = 0;
         match_.phase = RallyPhase::WaitingForServe;
@@ -424,6 +459,8 @@ void GameLogic::AwardPoint(MatchSide winner, const char* reason, const GameSetti
 
     ball_.active = false;
     ball_.heldForServe = false;
+    ExtinguishBallFire(ball_);
+    gFireEmberAccum = 0.0f;
     ClearTrail();
     match_.currentRally = 0;
 
@@ -539,6 +576,8 @@ void GameLogic::LaunchTrainingBall(const GameSettings& s) {
     vel.y = (targetPos.y - startPos.y + 0.5f * kGravity * flightT * flightT) / flightT + yComp;
 
     physics_.ResetBall(ball_, startPos, vel, spin);
+    ExtinguishBallFire(ball_);
+    gFireEmberAccum = 0.0f;
     ClearTrail();
 
     match_.trainingAttempts++;
@@ -569,6 +608,8 @@ void GameLogic::LaunchSmashSetupBall(const GameSettings& s) {
     vel.y = (targetPos.y - startPos.y + 0.5f * kGravity * flightT * flightT) / flightT + yComp;
 
     physics_.ResetBall(ball_, startPos, vel, spin);
+    ExtinguishBallFire(ball_);
+    gFireEmberAccum = 0.0f;
     ClearTrail();
 
     match_.trainingAttempts++;
@@ -677,20 +718,7 @@ void GameLogic::SpawnTargetWave(float tableHeight) {
 void GameLogic::SpawnShatterExplosion(const Vec3& posTable, const Vec3& ballVel, const Vec4& color, TargetKind kind) {
     constexpr uint32_t kShardsPerBreak = 12;
     for (uint32_t n = 0; n < kShardsPerBreak; ++n) {
-        uint32_t slot = 0;
-        float oldestAge = -1.0f;
-        for (uint32_t i = 0; i < kMaxShatterShards; ++i) {
-            if (!shardsTable_[i].active) {
-                slot = i;
-                break;
-            }
-            if (shardsTable_[i].ageSec > oldestAge) {
-                oldestAge = shardsTable_[i].ageSec;
-                slot = i;
-            }
-        }
-
-        ShatterShard& sh = shardsTable_[slot];
+        ShatterShard& sh = AcquireShardSlot(shardsTable_);
         const Vec3 jitter{
             (NextRand01() - 0.5f) * 0.10f,
             (NextRand01() - 0.5f) * 0.14f,
@@ -746,6 +774,8 @@ void GameLogic::ProcessPhysicsEvents(
                     ball_.vel *= 1.32f;
                     ball_.spinRadPerSec *= 1.25f;
                     speedLinesIntensity_ = std::max(speedLinesIntensity_, 0.85f);
+                    ball_.onFire = true;
+                    ball_.fireIntensity = 1.0f;
                 } else {
                     match_.heroCharge = std::min(1.0f, match_.heroCharge + 0.22f + 0.12f * ev.sweetSpot);
                 }
@@ -789,6 +819,16 @@ void GameLogic::ProcessPhysicsEvents(
                 trig.distanceM = dist;
                 trig.sweetSpot = ev.sweetSpot;
                 PushAudio(out, trig);
+                if (match_.heroTimeActive) {
+                    AudioTrigger fireTrig{};
+                    fireTrig.cue = AudioCueType::HeroSparkFire;
+                    fireTrig.intensity = Clamp(0.95f + 0.05f * Clamp(ev.impactSpeed / 14.0f, 0.0f, 1.0f), 0.95f, 1.0f);
+                    fireTrig.spinNorm = Clamp(ev.tangentialSpeed / 8.0f, 0.0f, 1.0f);
+                    fireTrig.pan = pan;
+                    fireTrig.distanceM = dist;
+                    fireTrig.sweetSpot = ev.sweetSpot;
+                    PushAudio(out, fireTrig);
+                }
 
                 const Hand offhandHand = (s.dominantHand == Hand::Right) ? Hand::Left : Hand::Right;
                 Hand hitHand = s.dominantHand;
@@ -801,12 +841,63 @@ void GameLogic::ProcessPhysicsEvents(
                 }
                 PushHaptic(out, Haptics::BuildPaddleHitPulse(
                     hitHand, ev.impactSpeed, effectiveRpm, ev.sweetSpot));
+                if (match_.heroTimeActive && s.hapticsEnabled) {
+                    HapticPulse heroHp{};
+                    heroHp.hand = hitHand;
+                    heroHp.amplitude = 0.95f;
+                    heroHp.durationSec = 0.045f;
+                    heroHp.frequencyHz = 220.0f;
+                    PushHaptic(out, heroHp);
+                }
 
-                SpawnSpark(
-                    posStage,
-                    tableTransform_.TableToStageDir({0.0f, 0.4f, -1.0f}),
-                    SpinTrailSparkColor(sc),
-                    Clamp(0.75f + speedKmh / 65.0f, 0.7f, 2.0f));
+                if (match_.heroTimeActive) {
+                    SpawnSpark(
+                        posStage,
+                        tableTransform_.TableToStageDir({0.0f, 0.4f, -1.0f}),
+                        {1.0f, 0.72f, 0.15f, 1.0f},
+                        1.45f);
+
+                    // 10 faiscas incandescentes em cone radial a partir do ponto de impacto
+                    static constexpr Vec4 kHeroSparkColors[3] = {
+                        {1.0f, 0.96f, 0.75f, 1.0f},
+                        {1.0f, 0.55f, 0.08f, 1.0f},
+                        {1.0f, 0.22f, 0.05f, 1.0f}
+                    };
+                    const Vec3 coneAxis = Normalized(
+                        (LengthSq(ball_.vel) > 0.25f)
+                            ? (Normalized(ball_.vel) * 0.70f + Vec3{0.0f, 0.35f, -0.70f})
+                            : Vec3{0.0f, 0.35f, -1.0f},
+                        {0.0f, 0.35f, -1.0f});
+                    for (uint32_t sp = 0; sp < 10; ++sp) {
+                        ShatterShard& sh = AcquireShardSlot(shardsTable_);
+                        const Vec3 spread{
+                            NextRand01() * 2.0f - 1.0f,
+                            NextRand01() * 1.6f - 0.5f,
+                            NextRand01() * 2.0f - 1.0f
+                        };
+                        const Vec3 dir = Normalized(coneAxis * (0.65f + 0.55f * NextRand01()) + spread * 0.75f, coneAxis);
+                        const float spd = 2.2f + NextRand01() * 3.3f;
+                        sh.posStage = ev.worldPosTable + dir * (0.01f + 0.02f * NextRand01());
+                        sh.velStage = dir * spd;
+                        sh.rot = Quat::FromEulerYXZ(NextRand01() * 2.0f * kPi, NextRand01() * kPi, NextRand01() * kPi);
+                        sh.angVel = {
+                            (NextRand01() - 0.5f) * 32.0f,
+                            (NextRand01() - 0.5f) * 32.0f,
+                            (NextRand01() - 0.5f) * 32.0f
+                        };
+                        sh.color = kHeroSparkColors[sp % 3u];
+                        sh.scale = 0.008f + NextRand01() * 0.008f;
+                        sh.ageSec = 0.0f;
+                        sh.maxAgeSec = 0.30f + NextRand01() * 0.22f;
+                        sh.active = true;
+                    }
+                } else {
+                    SpawnSpark(
+                        posStage,
+                        tableTransform_.TableToStageDir({0.0f, 0.4f, -1.0f}),
+                        SpinTrailSparkColor(sc),
+                        Clamp(0.75f + speedKmh / 65.0f, 0.7f, 2.0f));
+                }
 
                 if (match_.mode == GameMode::TrainingMachine) {
                     match_.trainingHits++;
@@ -923,6 +1014,8 @@ void GameLogic::ProcessPhysicsEvents(
                     // Jogador soltou a bola sem bater -> permite sacar de novo em VR
                     ball_.active = false;
                     ball_.heldForServe = false;
+                    ExtinguishBallFire(ball_);
+                    gFireEmberAccum = 0.0f;
                     ClearTrail();
                     match_.phase = RallyPhase::WaitingForServe;
                     SetBanner(match_, "TOSS AGAIN TO SERVE");
@@ -942,6 +1035,8 @@ void GameLogic::ProcessPhysicsEvents(
                             // LET oficial ITTF
                             ball_.active = false;
                             ball_.heldForServe = false;
+                            ExtinguishBallFire(ball_);
+                            gFireEmberAccum = 0.0f;
                             ClearTrail();
                             match_.phase = RallyPhase::WaitingForServe;
                             match_.netTouchedOnServe = false;
@@ -1012,6 +1107,8 @@ void GameLogic::ProcessPhysicsEvents(
                         if (match_.netTouchedOnServe && match_.bouncesOnCurrentSide == 1) {
                             ball_.active = false;
                             ball_.heldForServe = false;
+                            ExtinguishBallFire(ball_);
+                            gFireEmberAccum = 0.0f;
                             ClearTrail();
                             match_.phase = RallyPhase::WaitingForServe;
                             match_.netTouchedOnServe = false;
@@ -1067,6 +1164,9 @@ void GameLogic::ProcessPhysicsEvents(
                 trig.distanceM = dist;
                 PushAudio(out, trig);
 
+                if (ball_.onFire) {
+                    ball_.fireIntensity = std::min(ball_.fireIntensity, 0.55f);
+                }
                 if (match_.mode == GameMode::TargetSmash) {
                     AwardPoint(MatchSide::Player, nullptr, s, out);
                     break;
@@ -1075,6 +1175,8 @@ void GameLogic::ProcessPhysicsEvents(
                 if (match_.phase == RallyPhase::ServeToss) {
                     ball_.active = false;
                     ball_.heldForServe = false;
+                    ExtinguishBallFire(ball_);
+                    gFireEmberAccum = 0.0f;
                     ClearTrail();
                     match_.phase = RallyPhase::WaitingForServe;
                     SetBanner(match_, "TOSS AGAIN TO SERVE");
@@ -1410,6 +1512,8 @@ void GameLogic::Update(
                     ball_.spinRadPerSec = {};
                     ball_.active = true;
                     ball_.heldForServe = true;
+                    ExtinguishBallFire(ball_);
+                    gFireEmberAccum = 0.0f;
                     ClearTrail();
 
                     const HandInput& serveHand = useOffhand ? offHand : domHand;
@@ -1430,6 +1534,8 @@ void GameLogic::Update(
                     if (tossTriggered) {
                         const Vec3 handThrowVel = useOffhand ? tableTransform_.StageToTableDir(offHand.linearVel) * 0.35f : Vec3{};
                         physics_.ResetBall(ball_, holdPosTable, Vec3{handThrowVel.x, 2.25f, handThrowVel.z}, {});
+                        ExtinguishBallFire(ball_);
+                        gFireEmberAccum = 0.0f;
                         match_.phase = RallyPhase::ServeToss;
                         match_.lastHitter = MatchSide::Player;
                         match_.netTouchedOnServe = false;
@@ -1444,6 +1550,8 @@ void GameLogic::Update(
                         PushHaptic(outAudioHaptics, tossHp);
                     } else if (directPaddleTouch) {
                         physics_.ResetBall(ball_, holdPosTable, {}, {});
+                        ExtinguishBallFire(ball_);
+                        gFireEmberAccum = 0.0f;
                         match_.phase = RallyPhase::ServeToss;
                         match_.lastHitter = MatchSide::Player;
                         match_.netTouchedOnServe = false;
@@ -1454,6 +1562,8 @@ void GameLogic::Update(
                     aiServeTimer_ -= dt;
                     if (aiServeTimer_ <= 0.0f) {
                         ai_.LaunchAiServe(ball_, settings.tableHeight, settings);
+                        ExtinguishBallFire(ball_);
+                        gFireEmberAccum = 0.0f;
                         ClearTrail();
                         match_.phase = RallyPhase::ServeBounceOwn;
                         match_.lastHitter = MatchSide::Ai;
@@ -1587,10 +1697,76 @@ void GameLogic::Update(
             rf.aiPaddleRotTable = aiPaddleCurr_.rot;
             rf.dtSec = simDt;
             replayBuf_[replayWriteIdx_] = rf;
+            gReplayFireBuf[replayWriteIdx_] = {ball_.onFire, ball_.fireIntensity};
             replayWriteIdx_ = (replayWriteIdx_ + 1) % kReplayCapacity;
             if (replayCount_ < kReplayCapacity) {
                 replayCount_++;
             }
+        }
+
+        // Fogo continuo na bola (Hero Time): intensidade e brasas de rastro
+        if (!uiBlocksGameplay && ball_.onFire && ball_.active && !ball_.heldForServe) {
+            const float ballSpeed = Length(ball_.vel);
+            if (ballSpeed >= 2.2f && ball_.pos.y >= 0.12f) {
+                ball_.fireIntensity = 1.0f;
+            } else {
+                ball_.fireIntensity = std::max(0.0f, ball_.fireIntensity - dt * 2.2f);
+                if (ball_.fireIntensity <= 0.01f) {
+                    ExtinguishBallFire(ball_);
+                }
+            }
+
+            if (ball_.onFire && ball_.fireIntensity > 0.05f) {
+                static constexpr Vec4 kEmberColors[3] = {
+                    {1.0f, 0.92f, 0.55f, 1.0f},
+                    {1.0f, 0.55f, 0.08f, 1.0f},
+                    {1.0f, 0.25f, 0.05f, 1.0f}
+                };
+                const float emberDt = std::max(simDt, dt * 0.35f);
+                gFireEmberAccum += emberDt;
+                int spawned = 0;
+                const Vec3 velDir = Normalized(ball_.vel, {0.0f, 0.0f, -1.0f});
+                while (gFireEmberAccum >= 0.028f && spawned < 2) {
+                    gFireEmberAccum -= 0.028f;
+                    ShatterShard& em = AcquireShardSlot(shardsTable_);
+                    const Vec3 jitter{
+                        (NextRand01() - 0.5f) * 0.022f,
+                        (NextRand01() - 0.5f) * 0.022f,
+                        (NextRand01() - 0.5f) * 0.022f
+                    };
+                    em.posStage = ball_.pos - velDir * (kBallRadius * 0.90f) + jitter;
+                    em.velStage = -velDir * (0.40f + NextRand01() * 0.65f) + Vec3{
+                        (NextRand01() - 0.5f) * 0.45f,
+                        1.15f + NextRand01() * 0.70f,
+                        (NextRand01() - 0.5f) * 0.45f
+                    };
+                    em.rot = Quat::FromEulerYXZ(NextRand01() * 2.0f * kPi, NextRand01() * kPi, NextRand01() * kPi);
+                    em.angVel = {
+                        (NextRand01() - 0.5f) * 20.0f,
+                        (NextRand01() - 0.5f) * 20.0f,
+                        (NextRand01() - 0.5f) * 20.0f
+                    };
+                    const Vec4 baseCol = kEmberColors[static_cast<uint32_t>(NextRand01() * 3.0f) % 3u];
+                    em.color = {
+                        baseCol.x,
+                        baseCol.y,
+                        baseCol.z,
+                        Clamp(ball_.fireIntensity, 0.35f, 1.0f)
+                    };
+                    em.scale = 0.006f + NextRand01() * 0.005f;
+                    em.ageSec = 0.0f;
+                    em.maxAgeSec = 0.22f + NextRand01() * 0.13f;
+                    em.active = true;
+                    spawned++;
+                }
+                if (gFireEmberAccum > 0.056f) {
+                    gFireEmberAccum = 0.0f;
+                }
+            } else {
+                gFireEmberAccum = 0.0f;
+            }
+        } else if (!ball_.onFire || !ball_.active || ball_.heldForServe) {
+            gFireEmberAccum = 0.0f;
         }
 
         // Atualiza telemetria continua de velocidade da bola
@@ -1661,12 +1837,19 @@ void GameLogic::Update(
         const Vec3 aiPosTable = Lerp(f0.aiPaddlePosTable, f1.aiPaddlePosTable, alpha);
         const Quat aiRotTable = Quat::Slerp(f0.aiPaddleRotTable, f1.aiPaddleRotTable, alpha);
 
+        const ReplayFireState& fs0 = gReplayFireBuf[ring0];
+        const ReplayFireState& fs1 = gReplayFireBuf[ring1];
+
         outScene.ballStage = BallState{};
         outScene.ballStage.pos = tableTransform_.TableToStage(ballPosTable);
         outScene.ballStage.vel = tableTransform_.TableToStageDir(ballVelTable);
         outScene.ballStage.visualRot = tableTransform_.TableToStageRot(Quat::Identity());
         outScene.ballStage.active = true;
         outScene.ballStage.heldForServe = false;
+        outScene.ballStage.onFire = fs0.onFire || fs1.onFire;
+        outScene.ballStage.fireIntensity = outScene.ballStage.onFire
+            ? Clamp(fs0.fireIntensity + (fs1.fireIntensity - fs0.fireIntensity) * alpha, 0.0f, 1.0f)
+            : 0.0f;
 
         outScene.aiPaddleStage = aiPaddleCurr_;
         outScene.aiPaddleStage.pos = tableTransform_.TableToStage(aiPosTable);
