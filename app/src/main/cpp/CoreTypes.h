@@ -452,6 +452,7 @@ struct GameSettings {
     BotReturnStyle botReturnStyle = BotReturnStyle::HighBall;
     float machineIntervalSec = 1.5f;         // [0.7, 3.0]
     uint8_t setsToWin = 2;                   // Melhor de 3 (2) ou 5 (3)
+    float bestTopSpeedKmh = 0.0f;            // Recorde historico de velocidade (km/h)
 };
 
 // ============================================================================
@@ -606,6 +607,8 @@ struct MatchState {
     float currentBallKmh = 0.0f;
     float lastServeKmh = 0.0f;
     float topSpeedKmh = 0.0f;
+    float recordCalloutTimerSec = 0.0f;
+    char recordCallout[64] = "";
     float lastShotKmh = 0.0f;
     float lastShotRpm = 0.0f;
     SpinClass lastSpinClass = SpinClass::Flat;

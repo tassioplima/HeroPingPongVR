@@ -125,7 +125,9 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
     match_.bouncesOnCurrentSide = 0;
     match_.currentBallKmh = 0.0f;
     match_.lastServeKmh = 0.0f;
-    match_.topSpeedKmh = 0.0f;
+    match_.topSpeedKmh = std::max(0.0f, settings.bestTopSpeedKmh);
+    match_.recordCalloutTimerSec = 0.0f;
+    match_.recordCallout[0] = '\0';
 
     playerPaddlePrev_ = PaddleState{};
     playerPaddlePrev_.pos = {0.15f, h + 0.20f, 1.48f};
@@ -481,7 +483,27 @@ void GameLogic::ProcessPhysicsEvents(
                 if (match_.phase == RallyPhase::ServeToss) {
                     match_.lastServeKmh = speedKmh;
                 }
-                match_.topSpeedKmh = std::max(match_.topSpeedKmh, speedKmh);
+                if (speedKmh >= 22.0f && speedKmh > match_.topSpeedKmh + 1.5f) {
+                    match_.topSpeedKmh = speedKmh;
+                    const char* animal = "BICICLETA DE CORRIDA!";
+                    if (speedKmh >= 200.0f) animal = "FALCAO PEREGRINO!";
+                    else if (speedKmh >= 150.0f) animal = "TREM BALA SHINKANSEN!";
+                    else if (speedKmh >= 120.0f) animal = "CARRO NA AUTOESTRADA!";
+                    else if (speedKmh >= 95.0f) animal = "GUEPARDO EM CACA!";
+                    else if (speedKmh >= 75.0f) animal = "JAGUAR CORRENDO!";
+                    else if (speedKmh >= 55.0f) animal = "CAVALO A GALOPE!";
+                    else if (speedKmh >= 40.0f) animal = "USAIN BOLT NO SPRINT!";
+                    std::snprintf(match_.recordCallout, sizeof(match_.recordCallout),
+                                  "RECORDE %d KMH! = %s",
+                                  static_cast<int>(std::lround(speedKmh)), animal);
+                    match_.recordCalloutTimerSec = 5.0f;
+                    AudioTrigger recTrig{};
+                    recTrig.cue = AudioCueType::PointWin;
+                    recTrig.intensity = 0.85f;
+                    PushAudio(out, recTrig);
+                } else {
+                    match_.topSpeedKmh = std::max(match_.topSpeedKmh, speedKmh);
+                }
                 match_.lastShotRpm = ev.spinRpm;
                 match_.lastSpinClass = sc;
 
@@ -792,6 +814,7 @@ void GameLogic::Update(
 
     const float dt = Clamp(input.deltaTimeSec, 0.0f, 0.05f);
     heartbeatCooldown_ = std::max(0.0f, heartbeatCooldown_ - dt);
+    match_.recordCalloutTimerSec = std::max(0.0f, match_.recordCalloutTimerSec - dt);
 
     // Atualiza idade das sparks
     for (auto& sp : sparks_) {

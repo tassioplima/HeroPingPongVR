@@ -185,6 +185,8 @@ void ApplyKeyValue(const std::string& key, const std::string& val, GameSettings&
         s.machineIntervalSec = f;
     } else if (key == "setsToWin" && ParseIntStrict(val, i)) {
         s.setsToWin = static_cast<uint8_t>(std::clamp(i, 0, 255));
+    } else if (key == "bestTopSpeedKmh" && ParseFloatStrict(val, f)) {
+        s.bestTopSpeedKmh = f;
     }
 }
 
@@ -225,6 +227,7 @@ GameSettings SettingsStore::Sanitize(const GameSettings& raw) {
     out.botReturnStyle = SanitizeEnum(raw.botReturnStyle, static_cast<uint8_t>(BotReturnStyle::Mixed), def.botReturnStyle);
     out.machineIntervalSec = SanitizeFloat(raw.machineIntervalSec, def.machineIntervalSec, 0.7f, 3.0f);
     out.setsToWin = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(raw.setsToWin), 1, 3));
+    out.bestTopSpeedKmh = SanitizeFloat(raw.bestTopSpeedKmh, def.bestTopSpeedKmh, 0.0f, 350.0f);
 
     return out;
 }
@@ -343,7 +346,8 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         "machineFeed=%u\n"
         "botReturnStyle=%u\n"
         "machineIntervalSec=%.3f\n"
-        "setsToWin=%u\n",
+        "setsToWin=%u\n"
+        "bestTopSpeedKmh=%.2f\n",
         static_cast<double>(s.refreshRateHz),
         static_cast<double>(s.resolutionScale),
         static_cast<unsigned>(s.msaaSamples),
@@ -378,7 +382,8 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         static_cast<unsigned>(s.machineFeed),
         static_cast<unsigned>(s.botReturnStyle),
         static_cast<double>(s.machineIntervalSec),
-        static_cast<unsigned>(s.setsToWin));
+        static_cast<unsigned>(s.setsToWin),
+        static_cast<double>(s.bestTopSpeedKmh));
 
     const bool flushOk = (std::fflush(f) == 0);
     const bool closeOk = (std::fclose(f) == 0);

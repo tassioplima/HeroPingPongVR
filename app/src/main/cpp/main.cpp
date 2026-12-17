@@ -303,6 +303,11 @@ void android_main(struct android_app* app) {
                 emaPhysicsMs = UpdateEma(emaPhysicsMs, rawPhysMs, hasPhysicsSample, kEmaAlpha);
                 telemetry.physicsTimeMs = emaPhysicsMs;
 
+                if (matchState.topSpeedKmh > settings.bestTopSpeedKmh + 0.5f) {
+                    settings.bestTopSpeedKmh = matchState.topSpeedKmh;
+                    hpp::SettingsStore::Save(internalDataPath, settings);
+                }
+
                 for (uint32_t i = 0; i < stepOut.audioTriggerCount; ++i) {
                     audio.EnqueueTrigger(stepOut.audioTriggers[i]);
                 }

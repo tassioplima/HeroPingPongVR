@@ -632,6 +632,15 @@ void VrUi::BuildScoreboard(
                   static_cast<unsigned>(match.bestRally));
     EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
                     0.64f, -0.165f, 0.0038f, speedBuf, 0.032f, kColTextMuted, TextAlign::Right, 14);
+
+    // Banner celebrativo de Novo Recorde de Velocidade (ex: "RECORDE 100 KMH! = GUEPARDO EM CACA!")
+    if (match.recordCalloutTimerSec > 0.0f && match.recordCallout[0] != '\0') {
+        const Vec3 recPos = b.origin + b.up * -0.268f + b.normal * 0.0040f;
+        EmitQuad(outRenderList, recPos, b.rot, {kBoardW, 0.094f}, kColTextAmber);
+        EmitQuad(outRenderList, recPos + b.normal * 0.0012f, b.rot, {kBoardW - 0.016f, 0.078f}, kColInkFrame);
+        EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                        0.0f, -0.268f, 0.0065f, match.recordCallout, 0.032f, kColTextAmber, TextAlign::Center, 42);
+    }
 }
 
 void VrUi::BuildTelemetryHud(
