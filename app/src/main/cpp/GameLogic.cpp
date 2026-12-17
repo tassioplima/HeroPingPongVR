@@ -918,8 +918,14 @@ void GameLogic::ProcessPhysicsEvents(
                         match_.phase = RallyPhase::ServeCrossNet;
                         match_.lastBounceSide = MatchSide::Ai;
                         match_.bouncesOnCurrentSide = 0;
+                    } else if (match_.mode == GameMode::ServeBot || match_.mode == GameMode::EndlessRally) {
+                        // Nos modos de treino/rally, aceita saque direto sobre a rede sem exigir quique proprio
+                        match_.phase = RallyPhase::InRally;
+                        match_.lastBounceSide = MatchSide::Ai;
+                        match_.bouncesOnCurrentSide = 1;
+                        SetBanner(match_, "GOOD SHOT! AI RETURNING");
                     } else {
-                        AwardPoint(MatchSide::Ai, "SERVE FAULT: MISSED OWN SIDE", s, out);
+                        AwardPoint(MatchSide::Ai, "SERVE: BOUNCE OWN SIDE 1ST!", s, out);
                     }
                 } else if (match_.phase == RallyPhase::ServeCrossNet) {
                     if (match_.lastHitter == MatchSide::Player) {
