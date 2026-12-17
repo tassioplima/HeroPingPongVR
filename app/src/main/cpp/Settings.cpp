@@ -179,6 +179,8 @@ void ApplyKeyValue(const std::string& key, const std::string& val, GameSettings&
         s.opponent = static_cast<OpponentId>(std::clamp(i, 0, 255));
     } else if (key == "machineFeed" && ParseIntStrict(val, i)) {
         s.machineFeed = static_cast<BallFeedType>(std::clamp(i, 0, 255));
+    } else if (key == "botReturnStyle" && ParseIntStrict(val, i)) {
+        s.botReturnStyle = static_cast<BotReturnStyle>(std::clamp(i, 0, 255));
     } else if (key == "machineIntervalSec" && ParseFloatStrict(val, f)) {
         s.machineIntervalSec = f;
     } else if (key == "setsToWin" && ParseIntStrict(val, i)) {
@@ -217,9 +219,10 @@ GameSettings SettingsStore::Sanitize(const GameSettings& raw) {
     out.sfxVolume = SanitizeFloat(raw.sfxVolume, def.sfxVolume, 0.0f, 1.0f);
     out.musicVolume = SanitizeFloat(raw.musicVolume, def.musicVolume, 0.0f, 1.0f);
 
-    out.gameMode = SanitizeEnum(raw.gameMode, static_cast<uint8_t>(GameMode::SmashPractice), def.gameMode);
+    out.gameMode = SanitizeEnum(raw.gameMode, static_cast<uint8_t>(GameMode::ServeBot), def.gameMode);
     out.opponent = SanitizeEnum(raw.opponent, static_cast<uint8_t>(OpponentId::Kong), def.opponent);
     out.machineFeed = SanitizeEnum(raw.machineFeed, static_cast<uint8_t>(BallFeedType::RandomMix), def.machineFeed);
+    out.botReturnStyle = SanitizeEnum(raw.botReturnStyle, static_cast<uint8_t>(BotReturnStyle::Mixed), def.botReturnStyle);
     out.machineIntervalSec = SanitizeFloat(raw.machineIntervalSec, def.machineIntervalSec, 0.7f, 3.0f);
     out.setsToWin = static_cast<uint8_t>(std::clamp<int>(static_cast<int>(raw.setsToWin), 1, 3));
 
@@ -338,6 +341,7 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         "gameMode=%u\n"
         "opponent=%u\n"
         "machineFeed=%u\n"
+        "botReturnStyle=%u\n"
         "machineIntervalSec=%.3f\n"
         "setsToWin=%u\n",
         static_cast<double>(s.refreshRateHz),
@@ -372,6 +376,7 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         static_cast<unsigned>(s.gameMode),
         static_cast<unsigned>(s.opponent),
         static_cast<unsigned>(s.machineFeed),
+        static_cast<unsigned>(s.botReturnStyle),
         static_cast<double>(s.machineIntervalSec),
         static_cast<unsigned>(s.setsToWin));
 

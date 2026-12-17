@@ -303,7 +303,14 @@ enum class GameMode : uint8_t {
     Match = 0,
     TrainingMachine = 1,
     EndlessRally = 2,
-    SmashPractice = 3
+    SmashPractice = 3,
+    ServeBot = 4
+};
+
+enum class BotReturnStyle : uint8_t {
+    HighBall = 0,
+    LowBall = 1,
+    Mixed = 2
 };
 
 enum class OpponentId : uint8_t {
@@ -424,7 +431,7 @@ struct GameSettings {
     Hand dominantHand = Hand::Right;
     GripStyle gripStyle = GripStyle::Shakehand;
     RubberType rubberType = RubberType::Allround;
-    bool dualPaddleMode = true;              // Duas raquetes (mao direita + esquerda)
+    bool dualPaddleMode = false;             // Opcional: segunda raquete (ativar em PADDLE/PHY)
     bool handTrackingEnabled = true;         // Mao sem controles via XR_EXT_hand_tracking
     float gripPitchOffsetDeg = 0.0f;         // [-45.0, +45.0]
     float gripYawOffsetDeg = 0.0f;           // [-45.0, +45.0]
@@ -442,6 +449,7 @@ struct GameSettings {
     GameMode gameMode = GameMode::Match;
     OpponentId opponent = OpponentId::Smile;
     BallFeedType machineFeed = BallFeedType::TopspinLoop;
+    BotReturnStyle botReturnStyle = BotReturnStyle::HighBall;
     float machineIntervalSec = 1.5f;         // [0.7, 3.0]
     uint8_t setsToWin = 2;                   // Melhor de 3 (2) ou 5 (3)
 };
@@ -595,6 +603,9 @@ struct MatchState {
     uint32_t trainingHits = 0;
     uint32_t trainingAttempts = 0;
     float phaseTimerSec = 0.0f;
+    float currentBallKmh = 0.0f;
+    float lastServeKmh = 0.0f;
+    float topSpeedKmh = 0.0f;
     float lastShotKmh = 0.0f;
     float lastShotRpm = 0.0f;
     SpinClass lastSpinClass = SpinClass::Flat;

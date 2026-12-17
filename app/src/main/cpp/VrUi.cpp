@@ -174,8 +174,18 @@ const char* GameModeShortName(GameMode mode) {
         case GameMode::TrainingMachine: return "MACHINE";
         case GameMode::EndlessRally:    return "RALLY";
         case GameMode::SmashPractice:   return "ATTACK DBG";
+        case GameMode::ServeBot:        return "SERVE BOT";
     }
     return "MATCH";
+}
+
+const char* BotReturnStyleShortName(BotReturnStyle style) {
+    switch (style) {
+        case BotReturnStyle::HighBall: return "HIGH";
+        case BotReturnStyle::LowBall:  return "LOW";
+        case BotReturnStyle::Mixed:    return "MIX";
+    }
+    return "HIGH";
 }
 
 const char* FeedShortName(BallFeedType feed) {
@@ -239,16 +249,6 @@ const char* RubberShortName(RubberType rubber) {
         case RubberType::SpeedMonster: return "SPEED";
     }
     return "ALL";
-}
-
-const char* SpinTag(SpinClass sc) {
-    switch (sc) {
-        case SpinClass::Flat:     return "FLT";
-        case SpinClass::Topspin:  return "TOP";
-        case SpinClass::Backspin: return "BCK";
-        case SpinClass::Sidespin: return "SID";
-    }
-    return "FLT";
 }
 
 float NextRefreshRate(float currentHz, const XrCapabilities& caps) {
@@ -605,16 +605,33 @@ void VrUi::BuildScoreboard(
     EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
                     0.0f, -0.030f, 0.0038f, modeTag, 0.030f, kColTextMuted, TextAlign::Center);
 
-    // Bottom Shot Speed, Spin RPM & Rally / Best
-    char statsBuf[48];
-    std::snprintf(statsBuf, sizeof(statsBuf), "%.0f KMH  %.0f RPM [%s]  R:%u B:%u",
-                  static_cast<double>(match.lastShotKmh),
-                  static_cast<double>(match.lastShotRpm),
-                  SpinTag(match.lastSpinClass),
+    // Bottom Speed HUD (Ball, Last Serve, Top Speed) & Rally / Best
+    EmitQuad(outRenderList, b.origin + b.up * -0.165f + b.normal * 0.0025f,
+             b.rot, {kBoardW - 0.08f, 0.072f}, kColDisplayBg);
+
+    const int ballKmh = std::clamp(static_cast<int>(std::lround(std::max(0.0f, match.currentBallKmh))), 0, 999);
+    const int serveKmh = std::clamp(static_cast<int>(std::lround(std::max(0.0f, match.lastServeKmh))), 0, 999);
+    const int topKmh = std::clamp(static_cast<int>(std::lround(std::max(0.0f, match.topSpeedKmh))), 0, 999);
+    const Vec4 ballCol = (ballKmh > 0) ? kColTextCyan : kColTextMuted;
+
+    char speedBuf[32];
+    std::snprintf(speedBuf, sizeof(speedBuf), "BALL: %3d", ballKmh);
+    EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                    -0.64f, -0.165f, 0.0038f, speedBuf, 0.032f, ballCol, TextAlign::Left, 12);
+
+    std::snprintf(speedBuf, sizeof(speedBuf), "SRV: %3d", serveKmh);
+    EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                    -0.22f, -0.165f, 0.0038f, speedBuf, 0.032f, kColTextWhite, TextAlign::Center, 12);
+
+    std::snprintf(speedBuf, sizeof(speedBuf), "TOP: %3d", topKmh);
+    EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                    0.14f, -0.165f, 0.0038f, speedBuf, 0.032f, kColTextAmber, TextAlign::Center, 12);
+
+    std::snprintf(speedBuf, sizeof(speedBuf), "R:%u B:%u",
                   static_cast<unsigned>(match.currentRally),
                   static_cast<unsigned>(match.bestRally));
     EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
-                    0.0f, -0.165f, 0.0038f, statsBuf, 0.032f, kColTextWhite, TextAlign::Center, 38);
+                    0.64f, -0.165f, 0.0038f, speedBuf, 0.032f, kColTextMuted, TextAlign::Right, 14);
 }
 
 void VrUi::BuildTelemetryHud(
@@ -831,7 +848,7 @@ void VrUi::BuildMenuPanel(
 
             // PLAY
             case kPlayMode:
-                inOutSettings.gameMode = static_cast<GameMode>((static_cast<uint8_t>(inOutSettings.gameMode) + 1) % 4);
+                inOutSettings.gameMode = static_cast<GameMode>((static_cast<uint8_t>(inOutSettings.gameMode) + 1) % 5);
                 outActions.modeOrOpponentChanged = true;
                 settingsChanged = true;
                 break;
@@ -841,7 +858,13 @@ void VrUi::BuildMenuPanel(
                 settingsChanged = true;
                 break;
             case kPlayFeed:
-                inOutSettings.machineFeed = static_cast<BallFeedType>((static_cast<uint8_t>(inOutSettings.machineFeed) + 1) % 5);
+                if (inOutSettings.gameMode == GameMode::ServeBot) {
+                    inOutSettings.botReturnStyle = static_cast<BotReturnStyle>(
+                        (static_cast<uint8_t>(inOutSettings.botReturnStyle) + 1) % 3);
+                } else {
+                    inOutSettings.machineFeed = static_cast<BallFeedType>(
+                        (static_cast<uint8_t>(inOutSettings.machineFeed) + 1) % 5);
+                }
                 settingsChanged = true;
                 break;
             case kPlayIntervalDec:
@@ -1101,7 +1124,11 @@ void VrUi::BuildMenuPanel(
                   kColR, kRow4[0], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_, kColBtnIdle, kColBtnHover,
                   OpponentAuraColor(inOutSettings.opponent));
 
-        std::snprintf(lbl, sizeof(lbl), "FEED: %s", FeedShortName(inOutSettings.machineFeed));
+        if (inOutSettings.gameMode == GameMode::ServeBot) {
+            std::snprintf(lbl, sizeof(lbl), "BOT: %s", BotReturnStyleShortName(inOutSettings.botReturnStyle));
+        } else {
+            std::snprintf(lbl, sizeof(lbl), "FEED: %s", FeedShortName(inOutSettings.machineFeed));
+        }
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPlayFeed,
                   kColL, kRow4[1], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
 

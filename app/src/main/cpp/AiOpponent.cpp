@@ -337,7 +337,10 @@ void AiOpponent::Update(
     const float dt = Clamp(dtSec, 0.0f, 0.05f);
     auraTime_ += dt;
     const float tableH = Clamp(settings.tableHeight, 0.65f, 0.90f);
-    readyPos_ = {0.0f, tableH + 0.28f, profile_.readyZ};
+    const bool isServeBot = (match.mode == GameMode::ServeBot);
+    const float maxMoveSpeed = isServeBot ? std::max(profile_.maxMoveSpeed, 6.8f) : profile_.maxMoveSpeed;
+    const float maxSwingSpeed = isServeBot ? std::max(profile_.maxSwingSpeed, 17.5f) : profile_.maxSwingSpeed;
+    readyPos_ = {0.0f, tableH + 0.28f, isServeBot ? -1.48f : profile_.readyZ};
 
     inOutAiPaddle.restitution = 0.84f + 0.06f * profile_.aggressiveness;
     inOutAiPaddle.rubberFriction = 0.95f + 0.25f * profile_.topspinBias;
@@ -370,7 +373,7 @@ void AiOpponent::Update(
         plannedSwingVel_ = {};
 
         const Vec3 prevPos = inOutAiPaddle.pos;
-        inOutAiPaddle.pos = MoveTowards(inOutAiPaddle.pos, readyPos_, profile_.maxMoveSpeed * 0.75f * dt);
+        inOutAiPaddle.pos = MoveTowards(inOutAiPaddle.pos, readyPos_, maxMoveSpeed * 0.75f * dt);
         inOutAiPaddle.rot = Quat::Slerp(inOutAiPaddle.rot, Quat::Identity(), Clamp(dt * 8.0f, 0.0f, 1.0f));
         inOutAiPaddle.linearVel = (dt > 1e-5f) ? (inOutAiPaddle.pos - prevPos) / dt : Vec3{};
         inOutAiPaddle.angularVel = {};
@@ -381,40 +384,56 @@ void AiOpponent::Update(
         trackingIncoming_ = true;
         swinging_ = false;
         swingPhase_ = 0.0f;
-        reactionTimer_ = profile_.reactionDelaySec;
-        plannedTopspin_ = (NextRand01() < profile_.topspinBias);
+        reactionTimer_ = isServeBot ? 0.03f : profile_.reactionDelaySec;
 
-        // Escolhe alvo tatico na mesa do jogador dentro de zonas seguras
-        const float sideRand = (NextRand01() * 2.0f - 1.0f);
-        const float depthRand = NextRand01();
-        const float maxSafeX = kTableHalfWidth * 0.82f;
-
-        if (profile_.id == OpponentId::Kong) {
-            // Kong varia drops curtos e angulos cruzados afiados
-            const bool shortDrop = (NextRand01() < 0.35f);
-            chosenTargetX_ = ((ball.pos.x >= 0.0f) ? -1.0f : 1.0f) * maxSafeX * (0.60f + 0.35f * NextRand01());
-            chosenTargetZ_ = shortDrop ? (0.36f + 0.22f * depthRand) : (0.72f + 0.40f * depthRand);
-            if (shortDrop) {
+        if (isServeBot) {
+            if (settings.botReturnStyle == BotReturnStyle::HighBall) {
+                plannedTopspin_ = true;
+            } else if (settings.botReturnStyle == BotReturnStyle::LowBall) {
                 plannedTopspin_ = false;
+            } else {
+                // Mixed: alterna entre lob alto e bola baixa a cada retorno
+                plannedTopspin_ = !plannedTopspin_;
             }
-        } else if (profile_.id == OpponentId::Dragon) {
-            // Kazama pressiona os cantos profundos com angulos cortantes
-            chosenTargetX_ = ((NextRand01() < 0.5f) ? -1.0f : 1.0f) * maxSafeX * (0.72f + 0.25f * NextRand01());
-            chosenTargetZ_ = 0.84f + 0.31f * depthRand;
-        } else if (profile_.id == OpponentId::Peco) {
-            // Peco ataca o lado aberto com loops profundos
-            chosenTargetX_ = Clamp(-ball.pos.x * 0.7f + sideRand * 0.30f, -maxSafeX, maxSafeX);
-            chosenTargetZ_ = 0.72f + 0.40f * depthRand;
-        } else {
-            // Smile ("The Robot") joga consistente e profundo perto dos cantos medios
-            chosenTargetX_ = sideRand * maxSafeX * 0.72f;
-            chosenTargetZ_ = 0.68f + 0.38f * depthRand;
-        }
 
-        // Ruido inversamente proporcional a consistencia
-        const float errScale = (1.0f - profile_.consistency) * 0.40f;
-        chosenTargetX_ = Clamp(chosenTargetX_ + (NextRand01() * 2.0f - 1.0f) * errScale, -maxSafeX, maxSafeX);
-        chosenTargetZ_ = Clamp(chosenTargetZ_ + (NextRand01() * 2.0f - 1.0f) * errScale * 0.5f, 0.35f, 1.15f);
+            const float forehandBias = (settings.dominantHand == Hand::Right) ? 0.06f : -0.06f;
+            chosenTargetX_ = Clamp(forehandBias + (NextRand01() * 2.0f - 1.0f) * 0.22f, -0.28f, 0.28f);
+            chosenTargetZ_ = 0.68f + 0.34f * NextRand01();
+        } else {
+            plannedTopspin_ = (NextRand01() < profile_.topspinBias);
+
+            // Escolhe alvo tatico na mesa do jogador dentro de zonas seguras
+            const float sideRand = (NextRand01() * 2.0f - 1.0f);
+            const float depthRand = NextRand01();
+            const float maxSafeX = kTableHalfWidth * 0.82f;
+
+            if (profile_.id == OpponentId::Kong) {
+                // Kong varia drops curtos e angulos cruzados afiados
+                const bool shortDrop = (NextRand01() < 0.35f);
+                chosenTargetX_ = ((ball.pos.x >= 0.0f) ? -1.0f : 1.0f) * maxSafeX * (0.60f + 0.35f * NextRand01());
+                chosenTargetZ_ = shortDrop ? (0.36f + 0.22f * depthRand) : (0.72f + 0.40f * depthRand);
+                if (shortDrop) {
+                    plannedTopspin_ = false;
+                }
+            } else if (profile_.id == OpponentId::Dragon) {
+                // Kazama pressiona os cantos profundos com angulos cortantes
+                chosenTargetX_ = ((NextRand01() < 0.5f) ? -1.0f : 1.0f) * maxSafeX * (0.72f + 0.25f * NextRand01());
+                chosenTargetZ_ = 0.84f + 0.31f * depthRand;
+            } else if (profile_.id == OpponentId::Peco) {
+                // Peco ataca o lado aberto com loops profundos
+                chosenTargetX_ = Clamp(-ball.pos.x * 0.7f + sideRand * 0.30f, -maxSafeX, maxSafeX);
+                chosenTargetZ_ = 0.72f + 0.40f * depthRand;
+            } else {
+                // Smile ("The Robot") joga consistente e profundo perto dos cantos medios
+                chosenTargetX_ = sideRand * maxSafeX * 0.72f;
+                chosenTargetZ_ = 0.68f + 0.38f * depthRand;
+            }
+
+            // Ruido inversamente proporcional a consistencia
+            const float errScale = (1.0f - profile_.consistency) * 0.40f;
+            chosenTargetX_ = Clamp(chosenTargetX_ + (NextRand01() * 2.0f - 1.0f) * errScale, -maxSafeX, maxSafeX);
+            chosenTargetZ_ = Clamp(chosenTargetZ_ + (NextRand01() * 2.0f - 1.0f) * errScale * 0.5f, 0.35f, 1.15f);
+        }
     }
 
     reactionTimer_ = std::max(0.0f, reactionTimer_ - dt);
@@ -432,7 +451,13 @@ void AiOpponent::Update(
 
     // Avalia os 3 planos Z candidatos por oponente em uma unica integracao
     float candidatePlanes[3]{};
-    FillCandidatePlanesZ(profile_.id, candidatePlanes);
+    if (isServeBot) {
+        candidatePlanes[0] = -1.46f;
+        candidatePlanes[1] = -1.18f;
+        candidatePlanes[2] = -0.88f;
+    } else {
+        FillCandidatePlanesZ(profile_.id, candidatePlanes);
+    }
 
     AiInterceptPrediction pred{};
     const bool hasPrediction = PredictAiInterceptSinglePass(
@@ -441,8 +466,8 @@ void AiOpponent::Update(
         tableH,
         settings.spinMultiplier,
         settings.airDragScale,
-        1.8f,
-        (match.mode == GameMode::Match),
+        isServeBot ? 2.2f : 1.8f,
+        (match.mode == GameMode::Match || isServeBot),
         alreadyBouncedOnAi,
         pred);
 
@@ -454,7 +479,7 @@ void AiOpponent::Update(
     if (!hasPrediction) {
         // Sem previsao valida de quique na mesa da IA: evita interceptar bolas longas fora da mesa
         Vec3 fallbackTarget = readyPos_;
-        if (match.mode != GameMode::Match || alreadyBouncedOnAi) {
+        if ((!isServeBot && match.mode != GameMode::Match) || alreadyBouncedOnAi) {
             fallbackTarget = {
                 Clamp(ball.pos.x, -1.0f, 1.0f),
                 Clamp(ball.pos.y, tableH + 0.12f, tableH + 0.55f),
@@ -470,7 +495,7 @@ void AiOpponent::Update(
         swinging_ = false;
         swingPhase_ = 0.0f;
         const Vec3 prevPos = inOutAiPaddle.pos;
-        inOutAiPaddle.pos = MoveTowards(inOutAiPaddle.pos, fallbackTarget, profile_.maxMoveSpeed * dt);
+        inOutAiPaddle.pos = MoveTowards(inOutAiPaddle.pos, fallbackTarget, maxMoveSpeed * dt);
         inOutAiPaddle.rot = Quat::Slerp(inOutAiPaddle.rot, Quat::Identity(), Clamp(dt * 8.0f, 0.0f, 1.0f));
         inOutAiPaddle.linearVel = (dt > 1e-5f) ? (inOutAiPaddle.pos - prevPos) / dt : Vec3{};
         inOutAiPaddle.angularVel = {};
@@ -486,14 +511,23 @@ void AiOpponent::Update(
     const float distXZ = Length(Vec3{landingTarget.x - targetInterceptPos_.x, 0.0f, landingTarget.z - targetInterceptPos_.z});
 
     const bool highBall = (targetInterceptPos_.y > tableH + 0.32f);
-    float baseShotSpeed = 5.0f + 3.2f * profile_.aggressiveness + (highBall ? 1.8f : 0.0f);
-    if (profile_.id == OpponentId::Dragon && highBall) {
-        baseShotSpeed += 0.8f;
+    const bool serveBotHigh = isServeBot && (
+        settings.botReturnStyle == BotReturnStyle::HighBall ||
+        (settings.botReturnStyle == BotReturnStyle::Mixed && plannedTopspin_));
+
+    float flightT = 0.36f;
+    if (isServeBot) {
+        flightT = serveBotHigh ? 0.64f : 0.34f;
+    } else {
+        float baseShotSpeed = 5.0f + 3.2f * profile_.aggressiveness + (highBall ? 1.8f : 0.0f);
+        if (profile_.id == OpponentId::Dragon && highBall) {
+            baseShotSpeed += 0.8f;
+        }
+        baseShotSpeed = Clamp(baseShotSpeed, 4.8f, 10.2f);
+        const float minFlightT = (profile_.id == OpponentId::Dragon && highBall) ? 0.19f : 0.24f;
+        const float maxFlightT = (profile_.id == OpponentId::Kong && chosenTargetZ_ < 0.60f) ? 0.62f : 0.56f;
+        flightT = Clamp(distXZ / baseShotSpeed, minFlightT, maxFlightT);
     }
-    baseShotSpeed = Clamp(baseShotSpeed, 4.8f, 10.2f);
-    const float minFlightT = (profile_.id == OpponentId::Dragon && highBall) ? 0.19f : 0.24f;
-    const float maxFlightT = (profile_.id == OpponentId::Kong && chosenTargetZ_ < 0.60f) ? 0.62f : 0.56f;
-    const float flightT = Clamp(distXZ / baseShotSpeed, minFlightT, maxFlightT);
 
     Vec3 vOut{};
     vOut.x = (landingTarget.x - targetInterceptPos_.x) / flightT;
@@ -501,10 +535,18 @@ void AiOpponent::Update(
     vOut.y = (landingTarget.y - targetInterceptPos_.y + 0.5f * kGravity * flightT * flightT) / flightT;
 
     // Compensa levemente o arrasto aerodinamico e o efeito Magnus para acertar a zona alvo
-    const bool doTopspin = (highBall || plannedTopspin_);
+    const bool doTopspin = isServeBot ? serveBotHigh : (highBall || plannedTopspin_);
     vOut.x *= 1.07f;
     vOut.z *= 1.07f;
-    if (doTopspin) {
+    if (isServeBot) {
+        if (serveBotHigh) {
+            // Lob suave e alto para o jogador atacar
+            vOut.y += 0.14f;
+        } else {
+            // Bola baixa e rasa com leve backspin/flat
+            vOut.y -= 0.06f;
+        }
+    } else if (doTopspin) {
         vOut.y += ((profile_.id == OpponentId::Peco) ? 0.35f : 0.30f) * profile_.topspinBias;
     } else {
         vOut.y -= ((profile_.id == OpponentId::Smile) ? 0.14f : 0.12f) * profile_.backspinBias;
@@ -514,16 +556,26 @@ void AiOpponent::Update(
     if (vOut.z > 0.2f) {
         const float tNet = -targetInterceptPos_.z / vOut.z;
         const float yAtNet = targetInterceptPos_.y + vOut.y * tNet - 0.5f * kGravity * tNet * tNet;
-        const float minNetY = tableH + kNetHeight + 0.06f;
+        float minNetY = tableH + kNetHeight + 0.06f;
+        if (isServeBot) {
+            minNetY = serveBotHigh
+                ? (tableH + kNetHeight + 0.43f)
+                : (tableH + kNetHeight + 0.045f);
+        }
         if (yAtNet < minNetY && tNet > 1e-4f) {
             vOut.y += (minNetY - yAtNet) / tNet;
         }
     }
 
     // Fecha levemente a face no topspin ou abre no backspin
-    const float faceTiltY = doTopspin
-        ? ((profile_.id == OpponentId::Peco) ? -0.045f : -0.03f)
-        : ((profile_.id == OpponentId::Smile) ? 0.040f : 0.03f);
+    float faceTiltY = 0.0f;
+    if (isServeBot) {
+        faceTiltY = serveBotHigh ? -0.015f : 0.025f;
+    } else {
+        faceTiltY = doTopspin
+            ? ((profile_.id == OpponentId::Peco) ? -0.045f : -0.03f)
+            : ((profile_.id == OpponentId::Smile) ? 0.040f : 0.03f);
+    }
     Vec3 desiredNormal = Normalized(vOut - predVel * 0.55f, {0.0f, 0.1f, 1.0f});
     desiredNormal.y += faceTiltY;
     if (desiredNormal.z < 0.25f) {
@@ -547,7 +599,7 @@ void AiOpponent::Update(
     const Vec3 vInContactT = vInContact - Dot(vInContact, desiredNormal) * desiredNormal;
     Vec3 vPaddleT = (vOutT - vBallInT) * 2.5f + vInContactT;
 
-    const float maxTan = profile_.maxSwingSpeed * 0.85f;
+    const float maxTan = maxSwingSpeed * 0.85f;
     const float tanMag = Length(vPaddleT);
     if (tanMag > maxTan && tanMag > 1e-6f) {
         vPaddleT *= (maxTan / tanMag);
@@ -555,12 +607,12 @@ void AiOpponent::Update(
 
     Vec3 swingVel = desiredNormal * vPaddleN + vPaddleT;
     const float swingMag = Length(swingVel);
-    if (swingMag > profile_.maxSwingSpeed) {
-        swingVel *= (profile_.maxSwingSpeed / swingMag);
+    if (swingMag > maxSwingSpeed) {
+        swingVel *= (maxSwingSpeed / swingMag);
     }
     plannedSwingVel_ = swingVel;
 
-    const bool legalToSwing = (match.mode != GameMode::Match) || alreadyBouncedOnAi || predBouncedOnAi;
+    const bool legalToSwing = (!isServeBot && match.mode != GameMode::Match) || alreadyBouncedOnAi || predBouncedOnAi;
     if (!swinging_ && legalToSwing && reactionTimer_ <= 0.0f && predTime <= 0.085f) {
         swinging_ = true;
         swingPhase_ = 0.0f;
@@ -580,7 +632,7 @@ void AiOpponent::Update(
             const Vec3 followDir = Normalized(plannedSwingVel_, desiredNormal);
             sweepTarget = targetInterceptPos_ + followDir * followDist;
         }
-        inOutAiPaddle.pos = MoveTowards(inOutAiPaddle.pos, sweepTarget, profile_.maxSwingSpeed * 1.35f * dt);
+        inOutAiPaddle.pos = MoveTowards(inOutAiPaddle.pos, sweepTarget, maxSwingSpeed * 1.35f * dt);
         inOutAiPaddle.rot = Quat::Slerp(inOutAiPaddle.rot, targetRot_, Clamp(dt * 45.0f, 0.0f, 1.0f));
         inOutAiPaddle.linearVel = plannedSwingVel_;
         inOutAiPaddle.angularVel = {};
@@ -589,7 +641,7 @@ void AiOpponent::Update(
         }
     } else if (reactionTimer_ <= 0.0f) {
         // Prepara a raquete logo atras do ponto de interceptacao
-        inOutAiPaddle.pos = MoveTowards(inOutAiPaddle.pos, prepPos, profile_.maxMoveSpeed * dt);
+        inOutAiPaddle.pos = MoveTowards(inOutAiPaddle.pos, prepPos, maxMoveSpeed * dt);
         inOutAiPaddle.rot = Quat::Slerp(inOutAiPaddle.rot, targetRot_, Clamp(dt * 12.0f, 0.0f, 1.0f));
         inOutAiPaddle.linearVel = (dt > 1e-5f) ? (inOutAiPaddle.pos - prevPos) / dt : Vec3{};
         inOutAiPaddle.angularVel = {};

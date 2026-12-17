@@ -123,6 +123,9 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
     match_.lastBounceSide = MatchSide::Player;
     match_.netTouchedOnServe = false;
     match_.bouncesOnCurrentSide = 0;
+    match_.currentBallKmh = 0.0f;
+    match_.lastServeKmh = 0.0f;
+    match_.topSpeedKmh = 0.0f;
 
     playerPaddlePrev_ = PaddleState{};
     playerPaddlePrev_.pos = {0.15f, h + 0.20f, 1.48f};
@@ -159,6 +162,9 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
         SetBanner(match_, "ATTACK DEBUG - SMASH THE AI!");
     } else if (match_.mode == GameMode::EndlessRally) {
         SetBanner(match_, "ENDLESS RALLY - SERVE");
+    } else if (match_.mode == GameMode::ServeBot) {
+        match_.server = MatchSide::Player;
+        SetBanner(match_, "SERVE BOT - SERVE NONSTOP!");
     } else {
         SetBanner(match_, "YOUR SERVE - TOSS TO START");
     }
@@ -277,6 +283,13 @@ void GameLogic::AwardPoint(MatchSide winner, const char* reason, const GameSetti
             SetBanner(match_, (winner == MatchSide::Player)
                 ? "NICE SMASH! NEXT BALL..."
                 : "NEXT BALL INCOMING...");
+        } else if (match_.mode == GameMode::ServeBot) {
+            match_.server = MatchSide::Player;
+            match_.phase = RallyPhase::PointOver;
+            match_.phaseTimerSec = 0.45f;
+            SetBanner(match_, (winner == MatchSide::Player)
+                ? "GREAT SERVE! NEXT..."
+                : "SERVE AGAIN! (BOT READY)");
         } else {
             machineFeedTimer_ = Clamp(s.machineIntervalSec, 0.7f, 3.0f);
             SetBanner(match_, (match_.mode == GameMode::TrainingMachine) ? "NEXT BALL INCOMING" : "RALLY ENDED - SERVE");
@@ -465,6 +478,10 @@ void GameLogic::ProcessPhysicsEvents(
                 const float speedKmh = Length(ball_.vel) * 3.6f;
                 const SpinClass sc = ClassifyBallSpin(ball_.spinRadPerSec, ball_.vel);
                 match_.lastShotKmh = speedKmh;
+                if (match_.phase == RallyPhase::ServeToss) {
+                    match_.lastServeKmh = speedKmh;
+                }
+                match_.topSpeedKmh = std::max(match_.topSpeedKmh, speedKmh);
                 match_.lastShotRpm = ev.spinRpm;
                 match_.lastSpinClass = sc;
 
@@ -544,6 +561,7 @@ void GameLogic::ProcessPhysicsEvents(
                 const float speedKmh = Length(ball_.vel) * 3.6f;
                 const SpinClass sc = ClassifyBallSpin(ball_.spinRadPerSec, ball_.vel);
                 match_.lastShotKmh = speedKmh;
+                match_.topSpeedKmh = std::max(match_.topSpeedKmh, speedKmh);
                 match_.lastShotRpm = ev.spinRpm;
                 match_.lastSpinClass = sc;
 
@@ -847,7 +865,9 @@ void GameLogic::Update(
                     LaunchSmashSetupBall(settings);
                     machineFeedTimer_ = 0.85f;
                 }
-            } else if (match_.server == MatchSide::Player || match_.mode == GameMode::EndlessRally) {
+            } else if (match_.server == MatchSide::Player ||
+                       match_.mode == GameMode::EndlessRally ||
+                       match_.mode == GameMode::ServeBot) {
                 const bool useOffhand = (!settings.oneControllerMode && offHand.tracked);
                 const float sideSign = (settings.dominantHand == Hand::Right) ? -1.0f : 1.0f;
                 const float tableH = Clamp(settings.tableHeight, 0.65f, 0.90f);
@@ -949,6 +969,10 @@ void GameLogic::Update(
             AwardPoint(winner, (winner == MatchSide::Player) ? "POINT PLAYER!" : "OUT OF BOUNDS", settings, outAudioHaptics);
         }
     }
+
+    // Atualiza telemetria continua de velocidade da bola
+    match_.currentBallKmh = (ball_.active && !ball_.heldForServe) ? (Length(ball_.vel) * 3.6f) : 0.0f;
+    match_.topSpeedKmh = std::max(match_.topSpeedKmh, match_.currentBallKmh);
 
     // Atualiza trilha da bola e speed lines estilo anime
     if (ball_.active && !ball_.heldForServe) {
