@@ -1,0 +1,914 @@
+#include "GameLogic.h"
+#include "Haptics.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace hpp {
+
+namespace {
+
+inline void SetBanner(MatchState& match, const char* text) {
+    std::snprintf(match.statusBanner, sizeof(match.statusBanner), "%s", text ? text : "");
+}
+
+inline void PushAudio(GameStepOutput& out, const AudioTrigger& trigger) {
+    if (out.audioTriggerCount < kMaxAudioTriggers) {
+        out.audioTriggers[out.audioTriggerCount++] = trigger;
+    }
+}
+
+inline void PushHaptic(GameStepOutput& out, const HapticPulse& pulse) {
+    if (out.hapticPulseCount < out.hapticPulses.size()) {
+        out.hapticPulses[out.hapticPulseCount++] = pulse;
+    }
+}
+
+inline SpinClass ClassifyBallSpin(const Vec3& spinRadPerSec, const Vec3& vel) {
+    const float total = Length(spinRadPerSec);
+    if (total < 35.0f) {
+        return SpinClass::Flat;
+    }
+    const float absX = std::fabs(spinRadPerSec.x);
+    const float absY = std::fabs(spinRadPerSec.y);
+    if (absY > absX * 1.15f) {
+        return SpinClass::Sidespin;
+    }
+    const float topspinSign = (vel.z <= 0.0f) ? -spinRadPerSec.x : spinRadPerSec.x;
+    return (topspinSign >= 0.0f) ? SpinClass::Topspin : SpinClass::Backspin;
+}
+
+inline float ComputeSpatialPan(const Vec3& posTable, const Vec3& hmdPosTable) {
+    return Clamp((posTable.x - hmdPosTable.x) / 1.2f, -1.0f, 1.0f);
+}
+
+inline float ComputeSpatialDistance(const Vec3& posTable, const Vec3& hmdPosTable) {
+    return Clamp(Length(posTable - hmdPosTable), 0.25f, 6.0f);
+}
+
+inline Vec4 SpinTrailSparkColor(SpinClass sc) {
+    switch (sc) {
+        case SpinClass::Topspin:  return {1.0f, 0.32f, 0.16f, 1.0f};
+        case SpinClass::Backspin: return {0.18f, 0.72f, 1.0f, 1.0f};
+        case SpinClass::Sidespin: return {0.20f, 0.95f, 0.55f, 1.0f};
+        case SpinClass::Flat:
+        default:                  return {1.0f, 0.85f, 0.25f, 1.0f};
+    }
+}
+
+} // namespace
+
+float GameLogic::NextRand01() {
+    rngState_ ^= rngState_ << 13;
+    rngState_ ^= rngState_ >> 17;
+    rngState_ ^= rngState_ << 5;
+    return static_cast<float>(rngState_ & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
+}
+
+void GameLogic::ClearTrail() {
+    trailHead_ = 0;
+    trailCount_ = 0;
+    trailSampleAccum_ = 0.0f;
+}
+
+void GameLogic::SpawnSpark(const Vec3& posStage, const Vec3& normalStage, const Vec4& color, float scale) {
+    uint32_t slot = 0;
+    float oldestAge = -1.0f;
+    for (uint32_t i = 0; i < kMaxImpactSparks; ++i) {
+        if (!sparks_[i].active) {
+            slot = i;
+            break;
+        }
+        if (sparks_[i].ageSec > oldestAge) {
+            oldestAge = sparks_[i].ageSec;
+            slot = i;
+        }
+    }
+    ImpactSpark& sp = sparks_[slot];
+    sp.posStage = posStage;
+    sp.normalStage = Normalized(normalStage, {0.0f, 1.0f, 0.0f});
+    sp.ageSec = 0.0f;
+    sp.maxAgeSec = 0.24f;
+    sp.color = color;
+    sp.scale = Clamp(scale, 0.4f, 2.5f);
+    sp.active = true;
+}
+
+void GameLogic::Initialize(const GameSettings& settings) {
+    tableTransform_.floorOriginStage = {0.0f, 0.0f, -1.72f};
+    tableTransform_.yawRad = 0.0f;
+    ResetMatch(settings);
+}
+
+void GameLogic::ResetMatch(const GameSettings& settings) {
+    const float h = Clamp(settings.tableHeight, 0.65f, 0.90f);
+    ai_.Reset(settings.opponent, h);
+
+    match_ = MatchState{};
+    match_.mode = settings.gameMode;
+    match_.opponent = settings.opponent;
+    match_.phase = RallyPhase::WaitingForServe;
+    match_.server = MatchSide::Player;
+    setStartingServer_ = MatchSide::Player;
+    match_.lastHitter = MatchSide::Player;
+    match_.lastBounceSide = MatchSide::Player;
+    match_.netTouchedOnServe = false;
+    match_.bouncesOnCurrentSide = 0;
+
+    playerPaddlePrev_ = PaddleState{};
+    playerPaddlePrev_.pos = {0.15f, h + 0.20f, 1.48f};
+    playerPaddleCurr_ = playerPaddlePrev_;
+
+    aiPaddlePrev_ = PaddleState{};
+    aiPaddlePrev_.pos = {0.0f, h + 0.28f, -1.58f};
+    aiPaddleCurr_ = aiPaddlePrev_;
+
+    physics_.ResetBall(ball_, {0.0f, h + 0.25f, 1.25f}, {}, {});
+    ball_.active = false;
+    ball_.heldForServe = false;
+
+    ClearTrail();
+    speedLinesIntensity_ = 0.0f;
+    aiAuraIntensity_ = 0.30f;
+    heartbeatCooldown_ = 0.0f;
+    machineFeedTimer_ = 0.75f;
+    aiServeTimer_ = 0.85f;
+    serveTriggerArmed_ = true;
+
+    for (auto& sp : sparks_) {
+        sp.active = false;
+    }
+
+    if (match_.mode == GameMode::TrainingMachine) {
+        SetBanner(match_, "TRAINING MACHINE READY");
+    } else if (match_.mode == GameMode::EndlessRally) {
+        SetBanner(match_, "ENDLESS RALLY - SERVE");
+    } else {
+        SetBanner(match_, "YOUR SERVE - TOSS TO START");
+    }
+}
+
+void GameLogic::RecenterTable(const Vec3& hmdPosStage, const Quat& hmdRotStage, float /*tableHeight*/) {
+    Vec3 forward = hmdRotStage.RotateVec({0.0f, 0.0f, -1.0f});
+    forward.y = 0.0f;
+    const float len = Length(forward);
+    if (len < 1e-4f) {
+        forward = {0.0f, 0.0f, -1.0f};
+    } else {
+        forward *= (1.0f / len);
+    }
+
+    // Coloca a rede a 1.72m a frente do jogador (borda do jogador a 0.35m)
+    tableTransform_.floorOriginStage = {
+        hmdPosStage.x + forward.x * 1.72f,
+        0.0f,
+        hmdPosStage.z + forward.z * 1.72f
+    };
+    tableTransform_.yawRad = std::atan2(-forward.x, -forward.z);
+}
+
+PaddleState GameLogic::ComputePlayerPaddleFromHand(const HandInput& hand, const GameSettings& s) const {
+    PaddleState p{};
+    const Vec3 gripPosTable = tableTransform_.StageToTable(hand.gripPos);
+    const Quat gripRotTable = tableTransform_.StageToTableRot(hand.gripRot).Normalized();
+    const Vec3 gripVelTable = tableTransform_.StageToTableDir(hand.linearVel);
+    const Vec3 gripAngTable = tableTransform_.StageToTableDir(hand.angularVel);
+
+    // Ergonomia da raquete em relacao ao Touch Controller
+    const float basePitchDeg = (s.gripStyle == GripStyle::Penhold) ? -18.0f : -28.0f;
+    const float pitchRad = (basePitchDeg + Clamp(s.gripPitchOffsetDeg, -20.0f, 20.0f)) * (kPi / 180.0f);
+    const Quat gripOffsetRot = Quat::FromAxisAngle({1.0f, 0.0f, 0.0f}, pitchRad);
+    const Vec3 bladeOffsetLocal{0.0f, 0.045f, -0.095f};
+
+    p.rot = (gripRotTable * gripOffsetRot).Normalized();
+    const Vec3 offsetWorld = gripRotTable.RotateVec(bladeOffsetLocal);
+    p.pos = gripPosTable + offsetWorld;
+    p.linearVel = gripVelTable + Cross(gripAngTable, offsetWorld);
+    p.angularVel = gripAngTable;
+
+    switch (s.rubberType) {
+        case RubberType::SpinMaster:
+            p.restitution = 0.80f;
+            p.rubberFriction = 1.25f;
+            break;
+        case RubberType::SpeedMonster:
+            p.restitution = 0.92f;
+            p.rubberFriction = 0.82f;
+            break;
+        case RubberType::Allround:
+        default:
+            p.restitution = 0.84f;
+            p.rubberFriction = 0.98f;
+            break;
+    }
+    return p;
+}
+
+void GameLogic::AdvanceServer(const GameSettings& s) {
+    (void)s;
+    const uint16_t totalPoints = match_.playerScore + match_.aiScore;
+    if (match_.playerScore >= 10 && match_.aiScore >= 10) {
+        // Deuce: alterna a cada 1 ponto
+        match_.server = (totalPoints % 2 == 0)
+            ? setStartingServer_
+            : ((setStartingServer_ == MatchSide::Player) ? MatchSide::Ai : MatchSide::Player);
+    } else {
+        // Padrao ITTF: alterna a cada 2 pontos
+        const uint16_t block = totalPoints / 2;
+        match_.server = (block % 2 == 0)
+            ? setStartingServer_
+            : ((setStartingServer_ == MatchSide::Player) ? MatchSide::Ai : MatchSide::Player);
+    }
+}
+
+void GameLogic::AwardPoint(MatchSide winner, const char* reason, const GameSettings& s, GameStepOutput& out) {
+    if (match_.phase == RallyPhase::PointOver || match_.phase == RallyPhase::MatchOver) {
+        return;
+    }
+
+    if (match_.mode != GameMode::Match) {
+        ball_.active = false;
+        ball_.heldForServe = false;
+        ClearTrail();
+        match_.currentRally = 0;
+        match_.phase = RallyPhase::WaitingForServe;
+        machineFeedTimer_ = Clamp(s.machineIntervalSec, 0.7f, 3.0f);
+        SetBanner(match_, (match_.mode == GameMode::TrainingMachine) ? "NEXT BALL INCOMING" : "RALLY ENDED - SERVE");
+        return;
+    }
+
+    if (winner == MatchSide::Player) {
+        match_.playerScore++;
+    } else {
+        match_.aiScore++;
+    }
+
+    ball_.active = false;
+    ball_.heldForServe = false;
+    ClearTrail();
+    match_.currentRally = 0;
+
+    const int32_t p = static_cast<int32_t>(match_.playerScore);
+    const int32_t a = static_cast<int32_t>(match_.aiScore);
+    const bool setWon = (p >= 11 || a >= 11) && (std::abs(p - a) >= 2);
+
+    if (setWon) {
+        if (winner == MatchSide::Player) {
+            match_.playerSets++;
+        } else {
+            match_.aiSets++;
+        }
+
+        const uint8_t setsTarget = Clamp(static_cast<float>(s.setsToWin), 1.0f, 3.0f) > 2.0f ? 3 : s.setsToWin;
+        if (match_.playerSets >= setsTarget || match_.aiSets >= setsTarget) {
+            match_.phase = RallyPhase::MatchOver;
+            match_.phaseTimerSec = 0.0f;
+            const bool playerWonMatch = (match_.playerSets >= setsTarget);
+            SetBanner(match_, playerWonMatch ? "VICTORY! HERO KENZAN!" : "DEFEAT - TRY AGAIN");
+
+            AudioTrigger trig{};
+            trig.cue = playerWonMatch ? AudioCueType::MatchVictory : AudioCueType::PointLose;
+            trig.intensity = 1.0f;
+            trig.pan = 0.0f;
+            trig.distanceM = 1.0f;
+            PushAudio(out, trig);
+            return;
+        }
+
+        // Proximo set
+        match_.playerScore = 0;
+        match_.aiScore = 0;
+        setStartingServer_ = (setStartingServer_ == MatchSide::Player) ? MatchSide::Ai : MatchSide::Player;
+        match_.server = setStartingServer_;
+        match_.phase = RallyPhase::PointOver;
+        match_.phaseTimerSec = 1.75f;
+        SetBanner(match_, (winner == MatchSide::Player) ? "SET WON!" : "SET LOST");
+    } else {
+        AdvanceServer(s);
+        match_.phase = RallyPhase::PointOver;
+        match_.phaseTimerSec = 1.35f;
+        SetBanner(match_, reason ? reason : ((winner == MatchSide::Player) ? "POINT PLAYER" : "POINT AI"));
+
+        // Match point / set point: pulso cardiaco dramatico
+        const bool isSetPoint = (p >= 10 || a >= 10) && (std::abs(p - a) <= 1);
+        if (isSetPoint && heartbeatCooldown_ <= 0.0f) {
+            AudioTrigger hb{};
+            hb.cue = AudioCueType::Heartbeat;
+            hb.intensity = 0.85f;
+            hb.pan = 0.0f;
+            hb.distanceM = 0.8f;
+            PushAudio(out, hb);
+            heartbeatCooldown_ = 1.5f;
+        }
+    }
+
+    AudioTrigger pt{};
+    pt.cue = (winner == MatchSide::Player) ? AudioCueType::PointWin : AudioCueType::PointLose;
+    pt.intensity = 0.85f;
+    pt.pan = 0.0f;
+    pt.distanceM = 1.0f;
+    PushAudio(out, pt);
+}
+
+void GameLogic::LaunchTrainingBall(const GameSettings& s) {
+    const float h = Clamp(s.tableHeight, 0.65f, 0.90f);
+    BallFeedType feed = s.machineFeed;
+    if (feed == BallFeedType::RandomMix) {
+        const int idx = static_cast<int>(NextRand01() * 4.0f) % 4;
+        feed = static_cast<BallFeedType>(idx);
+    }
+
+    const Vec3 startPos{(NextRand01() - 0.5f) * 0.68f, h + 0.34f, -1.32f};
+    const Vec3 targetPos{(NextRand01() - 0.5f) * 0.85f, h + kBallRadius, 0.58f + NextRand01() * 0.45f};
+
+    float flightT = 0.36f;
+    Vec3 spin{};
+    float yComp = 0.0f;
+
+    // Ao viajar para +Z: spin.x > 0 e topspin, spin.x < 0 e backspin
+    switch (feed) {
+        case BallFeedType::TopspinLoop:
+            flightT = 0.32f;
+            spin = {185.0f, (NextRand01() - 0.5f) * 35.0f, 0.0f};
+            yComp = 0.55f;
+            break;
+        case BallFeedType::BackspinChop:
+            flightT = 0.46f;
+            spin = {-165.0f, (NextRand01() - 0.5f) * 25.0f, 0.0f};
+            yComp = -0.25f;
+            break;
+        case BallFeedType::FastDrive:
+            flightT = 0.27f;
+            spin = {65.0f, 0.0f, 0.0f};
+            yComp = 0.20f;
+            break;
+        case BallFeedType::SidespinServe:
+        default: {
+            flightT = 0.38f;
+            const float sideSign = (NextRand01() < 0.5f) ? -1.0f : 1.0f;
+            spin = {40.0f, sideSign * 175.0f, 0.0f};
+            yComp = 0.15f;
+            break;
+        }
+    }
+
+    spin *= Clamp(s.spinMultiplier, 0.7f, 1.3f);
+
+    Vec3 vel{};
+    vel.x = (targetPos.x - startPos.x) / flightT;
+    vel.z = (targetPos.z - startPos.z) / flightT;
+    vel.y = (targetPos.y - startPos.y + 0.5f * kGravity * flightT * flightT) / flightT + yComp;
+
+    physics_.ResetBall(ball_, startPos, vel, spin);
+    ClearTrail();
+
+    match_.trainingAttempts++;
+    match_.phase = RallyPhase::InRally;
+    match_.lastHitter = MatchSide::Ai;
+    match_.lastBounceSide = MatchSide::Ai;
+    match_.bouncesOnCurrentSide = 0;
+    match_.netTouchedOnServe = false;
+    SetBanner(match_, "TRAINING - RETURN THE BALL");
+}
+
+void GameLogic::ProcessPhysicsEvents(
+    const PhysicsStepResult& res,
+    const Vec3& hmdPosTable,
+    const GameSettings& s,
+    GameStepOutput& out)
+{
+    for (uint32_t i = 0; i < res.eventCount; ++i) {
+        const PhysicsEvent& ev = res.events[i];
+        const float pan = ComputeSpatialPan(ev.worldPosTable, hmdPosTable);
+        const float dist = ComputeSpatialDistance(ev.worldPosTable, hmdPosTable);
+        const Vec3 posStage = tableTransform_.TableToStage(ev.worldPosTable);
+
+        switch (ev.type) {
+            case PhysicsEventType::PaddleHitPlayer: {
+                const float speedKmh = Length(ball_.vel) * 3.6f;
+                const SpinClass sc = ClassifyBallSpin(ball_.spinRadPerSec, ball_.vel);
+                match_.lastShotKmh = speedKmh;
+                match_.lastShotRpm = ev.spinRpm;
+                match_.lastSpinClass = sc;
+
+                AudioTrigger trig{};
+                trig.cue = (speedKmh >= 65.0f) ? AudioCueType::SmashImpact : AudioCueType::PaddleHit;
+                trig.intensity = Clamp(ev.impactSpeed / 14.0f, 0.15f, 1.0f);
+                trig.spinNorm = Clamp(ev.tangentialSpeed / 8.0f, 0.0f, 1.0f);
+                trig.pan = pan;
+                trig.distanceM = dist;
+                trig.sweetSpot = ev.sweetSpot;
+                PushAudio(out, trig);
+
+                PushHaptic(out, Haptics::BuildPaddleHitPulse(
+                    s.dominantHand, ev.impactSpeed, ev.spinRpm, ev.sweetSpot));
+
+                SpawnSpark(
+                    posStage,
+                    tableTransform_.TableToStageDir({0.0f, 0.4f, -1.0f}),
+                    SpinTrailSparkColor(sc),
+                    Clamp(0.75f + speedKmh / 65.0f, 0.7f, 2.0f));
+
+                if (match_.mode == GameMode::TrainingMachine) {
+                    match_.trainingHits++;
+                    match_.currentRally++;
+                    match_.bestRally = std::max(match_.bestRally, match_.currentRally);
+                    match_.lastHitter = MatchSide::Player;
+                    match_.bouncesOnCurrentSide = 0;
+                    break;
+                }
+
+                if (match_.phase == RallyPhase::ServeToss) {
+                    match_.phase = RallyPhase::ServeBounceOwn;
+                    match_.lastHitter = MatchSide::Player;
+                    match_.bouncesOnCurrentSide = 0;
+                    match_.currentRally = 1;
+                    match_.bestRally = std::max(match_.bestRally, match_.currentRally);
+                    SetBanner(match_, "SERVE IN FLIGHT");
+                } else if (match_.phase == RallyPhase::ServeBounceOwn || match_.phase == RallyPhase::ServeCrossNet) {
+                    if (match_.lastHitter == MatchSide::Player) {
+                        AwardPoint(MatchSide::Ai, "DOUBLE HIT ON SERVE", s, out);
+                    } else if (match_.phase == RallyPhase::ServeCrossNet && match_.bouncesOnCurrentSide >= 1) {
+                        match_.phase = RallyPhase::InRally;
+                        match_.lastHitter = MatchSide::Player;
+                        match_.bouncesOnCurrentSide = 0;
+                        match_.currentRally++;
+                        match_.bestRally = std::max(match_.bestRally, match_.currentRally);
+                        SetBanner(match_, (speedKmh >= 65.0f) ? "SMASH!" : "RALLY ON!");
+                    } else {
+                        AwardPoint(MatchSide::Ai, "FAULT: VOLLEY RETURN", s, out);
+                    }
+                } else if (match_.phase == RallyPhase::InRally) {
+                    if (match_.lastHitter == MatchSide::Player) {
+                        AwardPoint(MatchSide::Ai, "DOUBLE HIT", s, out);
+                    } else if (match_.mode == GameMode::Match && match_.bouncesOnCurrentSide == 0) {
+                        AwardPoint(MatchSide::Ai, "FAULT: VOLLEY", s, out);
+                    } else {
+                        match_.lastHitter = MatchSide::Player;
+                        match_.bouncesOnCurrentSide = 0;
+                        match_.currentRally++;
+                        match_.bestRally = std::max(match_.bestRally, match_.currentRally);
+                        SetBanner(match_, (speedKmh >= 65.0f) ? "SMASH!" : "RALLY ON!");
+                    }
+                }
+                break;
+            }
+
+            case PhysicsEventType::PaddleHitAi: {
+                const float speedKmh = Length(ball_.vel) * 3.6f;
+                const SpinClass sc = ClassifyBallSpin(ball_.spinRadPerSec, ball_.vel);
+                match_.lastShotKmh = speedKmh;
+                match_.lastShotRpm = ev.spinRpm;
+                match_.lastSpinClass = sc;
+
+                AudioTrigger trig{};
+                trig.cue = (speedKmh >= 65.0f) ? AudioCueType::SmashImpact : AudioCueType::PaddleHit;
+                trig.intensity = Clamp(ev.impactSpeed / 14.0f, 0.15f, 1.0f);
+                trig.spinNorm = Clamp(ev.tangentialSpeed / 8.0f, 0.0f, 1.0f);
+                trig.pan = pan;
+                trig.distanceM = dist;
+                trig.sweetSpot = ev.sweetSpot;
+                PushAudio(out, trig);
+
+                SpawnSpark(
+                    posStage,
+                    tableTransform_.TableToStageDir({0.0f, 0.4f, 1.0f}),
+                    ai_.GetProfile().auraColor,
+                    Clamp(0.75f + speedKmh / 65.0f, 0.7f, 2.0f));
+
+                if (match_.mode == GameMode::Match &&
+                    (match_.phase == RallyPhase::InRally || match_.phase == RallyPhase::ServeCrossNet) &&
+                    match_.bouncesOnCurrentSide == 0) {
+                    AwardPoint(MatchSide::Player, "AI VOLLEY FAULT", s, out);
+                } else if (match_.phase == RallyPhase::ServeCrossNet && match_.lastHitter == MatchSide::Player &&
+                           match_.bouncesOnCurrentSide >= 1) {
+                    match_.phase = RallyPhase::InRally;
+                    match_.lastHitter = MatchSide::Ai;
+                    match_.bouncesOnCurrentSide = 0;
+                    match_.currentRally++;
+                    match_.bestRally = std::max(match_.bestRally, match_.currentRally);
+                } else if (match_.phase == RallyPhase::InRally && match_.lastHitter == MatchSide::Player) {
+                    match_.lastHitter = MatchSide::Ai;
+                    match_.bouncesOnCurrentSide = 0;
+                    match_.currentRally++;
+                    match_.bestRally = std::max(match_.bestRally, match_.currentRally);
+                }
+                break;
+            }
+
+            case PhysicsEventType::TableBouncePlayer: {
+                AudioTrigger trig{};
+                trig.cue = AudioCueType::TableBounce;
+                trig.intensity = Clamp(ev.impactSpeed / 7.0f, 0.12f, 1.0f);
+                trig.pan = pan;
+                trig.distanceM = dist;
+                PushAudio(out, trig);
+
+                SpawnSpark(posStage, {0.0f, 1.0f, 0.0f}, {0.95f, 0.95f, 1.0f, 1.0f}, 0.55f);
+
+                if (match_.phase == RallyPhase::ServeToss) {
+                    // Jogador soltou a bola sem bater -> permite sacar de novo em VR
+                    ball_.active = false;
+                    ball_.heldForServe = false;
+                    ClearTrail();
+                    match_.phase = RallyPhase::WaitingForServe;
+                    SetBanner(match_, "TOSS AGAIN TO SERVE");
+                } else if (match_.phase == RallyPhase::ServeBounceOwn) {
+                    if (match_.lastHitter == MatchSide::Player) {
+                        match_.phase = RallyPhase::ServeCrossNet;
+                        match_.lastBounceSide = MatchSide::Player;
+                        match_.bouncesOnCurrentSide = 0;
+                    } else {
+                        AwardPoint(MatchSide::Player, "AI SERVE FAULT", s, out);
+                    }
+                } else if (match_.phase == RallyPhase::ServeCrossNet) {
+                    if (match_.lastHitter == MatchSide::Ai) {
+                        match_.lastBounceSide = MatchSide::Player;
+                        match_.bouncesOnCurrentSide++;
+                        if (match_.netTouchedOnServe && match_.bouncesOnCurrentSide == 1) {
+                            // LET oficial ITTF
+                            ball_.active = false;
+                            ball_.heldForServe = false;
+                            ClearTrail();
+                            match_.phase = RallyPhase::WaitingForServe;
+                            match_.netTouchedOnServe = false;
+                            aiServeTimer_ = 0.85f;
+                            SetBanner(match_, "LET - SERVE AGAIN");
+                            AudioTrigger letTrig{};
+                            letTrig.cue = AudioCueType::ServeLet;
+                            letTrig.intensity = 0.8f;
+                            PushAudio(out, letTrig);
+                        } else if (match_.bouncesOnCurrentSide >= 2) {
+                            AwardPoint(MatchSide::Ai, "ACE! DOUBLE BOUNCE", s, out);
+                        }
+                    } else {
+                        AwardPoint(MatchSide::Ai, "SERVE FAULT: OWN SIDE", s, out);
+                    }
+                } else if (match_.phase == RallyPhase::InRally) {
+                    if (match_.lastHitter == MatchSide::Player) {
+                        AwardPoint(MatchSide::Ai, "FAULT: OWN SIDE", s, out);
+                    } else {
+                        if (match_.lastBounceSide == MatchSide::Player) {
+                            match_.bouncesOnCurrentSide++;
+                        } else {
+                            match_.lastBounceSide = MatchSide::Player;
+                            match_.bouncesOnCurrentSide = 1;
+                        }
+                        if (match_.bouncesOnCurrentSide >= 2) {
+                            AwardPoint(MatchSide::Ai, "POINT AI: DOUBLE BOUNCE", s, out);
+                        }
+                    }
+                }
+                break;
+            }
+
+            case PhysicsEventType::TableBounceAi: {
+                AudioTrigger trig{};
+                trig.cue = AudioCueType::TableBounce;
+                trig.intensity = Clamp(ev.impactSpeed / 7.0f, 0.12f, 1.0f);
+                trig.pan = pan;
+                trig.distanceM = dist;
+                PushAudio(out, trig);
+
+                SpawnSpark(posStage, {0.0f, 1.0f, 0.0f}, {0.95f, 0.95f, 1.0f, 1.0f}, 0.55f);
+
+                if (match_.phase == RallyPhase::ServeBounceOwn) {
+                    if (match_.lastHitter == MatchSide::Ai) {
+                        match_.phase = RallyPhase::ServeCrossNet;
+                        match_.lastBounceSide = MatchSide::Ai;
+                        match_.bouncesOnCurrentSide = 0;
+                    } else {
+                        AwardPoint(MatchSide::Ai, "SERVE FAULT: MISSED OWN SIDE", s, out);
+                    }
+                } else if (match_.phase == RallyPhase::ServeCrossNet) {
+                    if (match_.lastHitter == MatchSide::Player) {
+                        match_.lastBounceSide = MatchSide::Ai;
+                        match_.bouncesOnCurrentSide++;
+                        if (match_.netTouchedOnServe && match_.bouncesOnCurrentSide == 1) {
+                            ball_.active = false;
+                            ball_.heldForServe = false;
+                            ClearTrail();
+                            match_.phase = RallyPhase::WaitingForServe;
+                            match_.netTouchedOnServe = false;
+                            SetBanner(match_, "LET - SERVE AGAIN");
+                            AudioTrigger letTrig{};
+                            letTrig.cue = AudioCueType::ServeLet;
+                            letTrig.intensity = 0.8f;
+                            PushAudio(out, letTrig);
+                        } else if (match_.bouncesOnCurrentSide >= 2) {
+                            AwardPoint(MatchSide::Player, "ACE! DOUBLE BOUNCE", s, out);
+                        }
+                    } else {
+                        AwardPoint(MatchSide::Player, "AI SERVE FAULT", s, out);
+                    }
+                } else if (match_.phase == RallyPhase::InRally) {
+                    if (match_.lastHitter == MatchSide::Ai) {
+                        AwardPoint(MatchSide::Player, "AI FAULT: OWN SIDE", s, out);
+                    } else {
+                        if (match_.lastBounceSide == MatchSide::Ai) {
+                            match_.bouncesOnCurrentSide++;
+                        } else {
+                            match_.lastBounceSide = MatchSide::Ai;
+                            match_.bouncesOnCurrentSide = 1;
+                        }
+                        if (match_.bouncesOnCurrentSide >= 2) {
+                            AwardPoint(MatchSide::Player, "POINT! DOUBLE BOUNCE", s, out);
+                        }
+                    }
+                }
+                break;
+            }
+
+            case PhysicsEventType::NetHit: {
+                AudioTrigger trig{};
+                trig.cue = AudioCueType::NetClip;
+                trig.intensity = Clamp(ev.impactSpeed / 8.0f, 0.2f, 1.0f);
+                trig.pan = pan;
+                trig.distanceM = dist;
+                PushAudio(out, trig);
+
+                if (match_.phase == RallyPhase::ServeBounceOwn || match_.phase == RallyPhase::ServeCrossNet) {
+                    match_.netTouchedOnServe = true;
+                }
+                SpawnSpark(posStage, {0.0f, 0.5f, 0.8f}, {1.0f, 1.0f, 1.0f, 1.0f}, 0.5f);
+                break;
+            }
+
+            case PhysicsEventType::FloorHit: {
+                AudioTrigger trig{};
+                trig.cue = AudioCueType::FloorBounce;
+                trig.intensity = Clamp(ev.impactSpeed / 6.0f, 0.15f, 0.9f);
+                trig.pan = pan;
+                trig.distanceM = dist;
+                PushAudio(out, trig);
+
+                if (match_.phase == RallyPhase::ServeToss) {
+                    ball_.active = false;
+                    ball_.heldForServe = false;
+                    ClearTrail();
+                    match_.phase = RallyPhase::WaitingForServe;
+                    SetBanner(match_, "TOSS AGAIN TO SERVE");
+                } else if (match_.phase == RallyPhase::ServeBounceOwn) {
+                    const MatchSide winner = (match_.lastHitter == MatchSide::Player) ? MatchSide::Ai : MatchSide::Player;
+                    AwardPoint(winner, "SERVE FAULT", s, out);
+                } else if (match_.phase == RallyPhase::ServeCrossNet) {
+                    const MatchSide other = (match_.lastHitter == MatchSide::Player) ? MatchSide::Ai : MatchSide::Player;
+                    const MatchSide winner = (match_.bouncesOnCurrentSide >= 1) ? match_.lastHitter : other;
+                    AwardPoint(winner, (winner == MatchSide::Player) ? "SERVE POINT!" : "SERVE OUT", s, out);
+                } else if (match_.phase == RallyPhase::InRally) {
+                    const MatchSide other = (match_.lastHitter == MatchSide::Player) ? MatchSide::Ai : MatchSide::Player;
+                    const bool validBounceOnOpponent = (match_.lastBounceSide != match_.lastHitter) && (match_.bouncesOnCurrentSide >= 1);
+                    const MatchSide winner = validBounceOnOpponent ? match_.lastHitter : other;
+                    AwardPoint(winner, (winner == MatchSide::Player) ? "POINT PLAYER!" : "BALL OUT", s, out);
+                }
+                break;
+            }
+
+            case PhysicsEventType::None:
+            default:
+                break;
+        }
+    }
+}
+
+void GameLogic::Update(
+    const FrameInput& input,
+    const GameSettings& settings,
+    bool uiBlocksGameplay,
+    SceneRenderState& outScene,
+    MatchState& outMatch,
+    GameStepOutput& outAudioHaptics)
+{
+    outAudioHaptics.audioTriggerCount = 0;
+    outAudioHaptics.hapticPulseCount = 0;
+
+    if (match_.mode != settings.gameMode || match_.opponent != settings.opponent) {
+        ResetMatch(settings);
+    }
+
+    const float dt = Clamp(input.deltaTimeSec, 0.0f, 0.05f);
+    heartbeatCooldown_ = std::max(0.0f, heartbeatCooldown_ - dt);
+
+    // Atualiza idade das sparks
+    for (auto& sp : sparks_) {
+        if (sp.active) {
+            sp.ageSec += dt;
+            if (sp.ageSec >= sp.maxAgeSec) {
+                sp.active = false;
+            }
+        }
+    }
+
+    const int domIdx = (settings.dominantHand == Hand::Right) ? 1 : 0;
+    const int offIdx = 1 - domIdx;
+    const HandInput& domHand = input.hands[domIdx];
+    const HandInput& offHand = input.hands[offIdx];
+
+    playerPaddlePrev_ = playerPaddleCurr_;
+    if (domHand.tracked) {
+        playerPaddleCurr_ = ComputePlayerPaddleFromHand(domHand, settings);
+    } else {
+        playerPaddleCurr_.linearVel = {};
+        playerPaddleCurr_.angularVel = {};
+    }
+
+    aiPaddlePrev_ = aiPaddleCurr_;
+    if (!uiBlocksGameplay) {
+        ai_.Update(dt, ball_, match_, settings, aiPaddleCurr_, aiAuraIntensity_);
+    } else {
+        aiPaddleCurr_.linearVel = {};
+        aiPaddleCurr_.angularVel = {};
+    }
+
+    const Vec3 hmdPosTable = tableTransform_.StageToTable(input.hmdPos);
+
+    if (uiBlocksGameplay) {
+        serveTriggerArmed_ = false;
+        wasUiBlocked_ = true;
+    } else {
+        if (wasUiBlocked_) {
+            serveTriggerArmed_ = false;
+            wasUiBlocked_ = false;
+        }
+
+        if (match_.phase == RallyPhase::PointOver) {
+            match_.phaseTimerSec -= dt;
+            if (match_.phaseTimerSec <= 0.0f) {
+                match_.phase = RallyPhase::WaitingForServe;
+                aiServeTimer_ = 0.85f;
+                machineFeedTimer_ = Clamp(settings.machineIntervalSec, 0.7f, 3.0f);
+                SetBanner(match_, (match_.server == MatchSide::Player) ? "YOUR SERVE" : "AI SERVING...");
+            }
+        } else if (match_.phase == RallyPhase::WaitingForServe) {
+            if (match_.mode == GameMode::TrainingMachine) {
+                machineFeedTimer_ -= dt;
+                if (machineFeedTimer_ <= 0.0f) {
+                    LaunchTrainingBall(settings);
+                    machineFeedTimer_ = Clamp(settings.machineIntervalSec, 0.7f, 3.0f);
+                }
+            } else if (match_.server == MatchSide::Player || match_.mode == GameMode::EndlessRally) {
+                const bool useOffhand = (!settings.oneControllerMode && offHand.tracked);
+                const float sideSign = (settings.dominantHand == Hand::Right) ? -1.0f : 1.0f;
+                const float tableH = Clamp(settings.tableHeight, 0.65f, 0.90f);
+                const Vec3 holdPosTable = useOffhand
+                    ? (tableTransform_.StageToTable(offHand.gripPos) + Vec3{0.0f, 0.055f, 0.0f})
+                    : Vec3{sideSign * 0.16f, tableH + 0.24f, kTableHalfLength + 0.22f};
+
+                ball_.pos = holdPosTable;
+                ball_.vel = {};
+                ball_.spinRadPerSec = {};
+                ball_.active = true;
+                ball_.heldForServe = true;
+                ClearTrail();
+
+                const HandInput& serveHand = useOffhand ? offHand : domHand;
+                if (serveHand.triggerJustPressed) {
+                    serveTriggerArmed_ = true;
+                }
+                const bool tossTriggered = (serveTriggerArmed_ && serveHand.triggerJustReleased) ||
+                                           serveHand.primaryBtnJustPressed;
+
+                const Vec3 localBall = playerPaddleCurr_.rot.Normalized().Conjugate().RotateVec(ball_.pos - playerPaddleCurr_.pos);
+                const float nx = localBall.x / kPaddleRadiusX;
+                const float ny = localBall.y / kPaddleRadiusY;
+                const bool onPaddleBlade =
+                    (std::fabs(localBall.z) <= kPaddleHalfThickness + kBallRadius + 0.008f) &&
+                    ((nx * nx + ny * ny) <= 1.15f);
+                const bool directPaddleTouch = onPaddleBlade && (Length(playerPaddleCurr_.linearVel) > 1.25f);
+
+                if (tossTriggered) {
+                    const Vec3 handThrowVel = useOffhand ? tableTransform_.StageToTableDir(offHand.linearVel) * 0.35f : Vec3{};
+                    physics_.ResetBall(ball_, holdPosTable, Vec3{handThrowVel.x, 2.25f, handThrowVel.z}, {});
+                    match_.phase = RallyPhase::ServeToss;
+                    match_.lastHitter = MatchSide::Player;
+                    match_.netTouchedOnServe = false;
+                    match_.bouncesOnCurrentSide = 0;
+                    SetBanner(match_, "HIT THE BALL!");
+
+                    HapticPulse tossHp{};
+                    tossHp.hand = useOffhand ? (domIdx == 1 ? Hand::Left : Hand::Right) : settings.dominantHand;
+                    tossHp.amplitude = 0.28f;
+                    tossHp.durationSec = 0.015f;
+                    tossHp.frequencyHz = 140.0f;
+                    PushHaptic(outAudioHaptics, tossHp);
+                } else if (directPaddleTouch) {
+                    physics_.ResetBall(ball_, holdPosTable, {}, {});
+                    match_.phase = RallyPhase::ServeToss;
+                    match_.lastHitter = MatchSide::Player;
+                    match_.netTouchedOnServe = false;
+                    match_.bouncesOnCurrentSide = 0;
+                }
+            } else {
+                // Saque da IA
+                aiServeTimer_ -= dt;
+                if (aiServeTimer_ <= 0.0f) {
+                    ai_.LaunchAiServe(ball_, settings.tableHeight, settings);
+                    ClearTrail();
+                    match_.phase = RallyPhase::ServeBounceOwn;
+                    match_.lastHitter = MatchSide::Ai;
+                    match_.lastBounceSide = MatchSide::Ai;
+                    match_.bouncesOnCurrentSide = 0;
+                    match_.netTouchedOnServe = false;
+                    SetBanner(match_, "RETURN THE SERVE!");
+
+                    AudioTrigger trig{};
+                    trig.cue = AudioCueType::PaddleHit;
+                    trig.intensity = 0.55f;
+                    trig.pan = ComputeSpatialPan(ball_.pos, hmdPosTable);
+                    trig.distanceM = ComputeSpatialDistance(ball_.pos, hmdPosTable);
+                    PushAudio(outAudioHaptics, trig);
+                }
+            }
+        }
+
+        if (ball_.active && !ball_.heldForServe) {
+            const PhysicsStepResult stepRes = physics_.StepFrame(
+                ball_,
+                playerPaddlePrev_, playerPaddleCurr_,
+                aiPaddlePrev_, aiPaddleCurr_,
+                dt,
+                settings);
+
+            ProcessPhysicsEvents(stepRes, hmdPosTable, settings, outAudioHaptics);
+
+            // Verifica limites externos da arena caso a bola saia da sala sem tocar o chao
+            if (ball_.active && (std::fabs(ball_.pos.x) > 3.2f || std::fabs(ball_.pos.z) > 4.0f || ball_.pos.y < -0.5f)) {
+                const MatchSide other = (match_.lastHitter == MatchSide::Player) ? MatchSide::Ai : MatchSide::Player;
+                const bool validBounceOnOpp = (match_.lastBounceSide != match_.lastHitter) && (match_.bouncesOnCurrentSide >= 1);
+                const MatchSide winner = validBounceOnOpp ? match_.lastHitter : other;
+                AwardPoint(winner, (winner == MatchSide::Player) ? "POINT PLAYER!" : "OUT OF BOUNDS", settings, outAudioHaptics);
+            }
+        }
+    }
+
+    // Atualiza trilha da bola e speed lines estilo anime
+    if (ball_.active && !ball_.heldForServe) {
+        trailSampleAccum_ += dt;
+        if (trailSampleAccum_ >= 0.008f) {
+            trailSampleAccum_ = 0.0f;
+            trailTable_[trailHead_] = ball_.pos;
+            trailHead_ = (trailHead_ + 1) % kMaxTrailPoints;
+            if (trailCount_ < kMaxTrailPoints) {
+                trailCount_++;
+            }
+        }
+        const float speedKmh = Length(ball_.vel) * 3.6f;
+        if (speedKmh >= 65.0f) {
+            const float target = Clamp((speedKmh - 65.0f) / 35.0f, 0.0f, 1.0f);
+            speedLinesIntensity_ = std::max(speedLinesIntensity_, target);
+        } else {
+            speedLinesIntensity_ = std::max(0.0f, speedLinesIntensity_ - dt * 2.5f);
+        }
+    } else {
+        speedLinesIntensity_ = std::max(0.0f, speedLinesIntensity_ - dt * 3.0f);
+    }
+
+    // Preenche SceneRenderState em Stage Space
+    outScene.tableTransform = tableTransform_;
+    outScene.tableHeight = Clamp(settings.tableHeight, 0.65f, 0.90f);
+    outScene.opponent = settings.opponent;
+    outScene.visualPreset = settings.visualPreset;
+    outScene.aiAuraIntensity = aiAuraIntensity_;
+    outScene.speedLinesIntensity = settings.animeSpeedLines ? speedLinesIntensity_ : 0.0f;
+    outScene.animeOutlines = settings.animeOutlines;
+    outScene.animeSpeedLines = settings.animeSpeedLines;
+    outScene.animeBallTrail = settings.animeBallTrail;
+    outScene.activeServer = match_.server;
+    outScene.matchPointDrama = (match_.mode == GameMode::Match) &&
+        (match_.playerScore >= 10 || match_.aiScore >= 10 || match_.currentRally >= 8);
+
+    outScene.ballStage = ball_;
+    outScene.ballStage.pos = tableTransform_.TableToStage(ball_.pos);
+    outScene.ballStage.vel = tableTransform_.TableToStageDir(ball_.vel);
+    outScene.ballStage.spinRadPerSec = tableTransform_.TableToStageDir(ball_.spinRadPerSec);
+    outScene.ballStage.visualRot = tableTransform_.TableToStageRot(ball_.visualRot);
+
+    outScene.playerPaddleStage = playerPaddleCurr_;
+    outScene.playerPaddleStage.pos = tableTransform_.TableToStage(playerPaddleCurr_.pos);
+    outScene.playerPaddleStage.rot = tableTransform_.TableToStageRot(playerPaddleCurr_.rot);
+    outScene.playerPaddleStage.linearVel = tableTransform_.TableToStageDir(playerPaddleCurr_.linearVel);
+    outScene.playerPaddleStage.angularVel = tableTransform_.TableToStageDir(playerPaddleCurr_.angularVel);
+
+    outScene.aiPaddleStage = aiPaddleCurr_;
+    outScene.aiPaddleStage.pos = tableTransform_.TableToStage(aiPaddleCurr_.pos);
+    outScene.aiPaddleStage.rot = tableTransform_.TableToStageRot(aiPaddleCurr_.rot);
+    outScene.aiPaddleStage.linearVel = tableTransform_.TableToStageDir(aiPaddleCurr_.linearVel);
+    outScene.aiPaddleStage.angularVel = tableTransform_.TableToStageDir(aiPaddleCurr_.angularVel);
+
+    outScene.offhandVisible = (!settings.oneControllerMode && offHand.tracked);
+    outScene.offhandPosStage = offHand.gripPos;
+    outScene.offhandRotStage = offHand.gripRot;
+
+    outScene.trailCount = trailCount_;
+    outScene.trailSpinClass = ClassifyBallSpin(ball_.spinRadPerSec, ball_.vel);
+    for (uint32_t i = 0; i < trailCount_; ++i) {
+        // Ordem cronologica: indice 0 mais antigo, trailCount-1 mais recente
+        const uint32_t ringIdx = (trailHead_ + kMaxTrailPoints - trailCount_ + i) % kMaxTrailPoints;
+        outScene.trailPointsStage[i] = tableTransform_.TableToStage(trailTable_[ringIdx]);
+    }
+
+    outScene.sparks = sparks_;
+    outMatch = match_;
+}
+
+} // namespace hpp

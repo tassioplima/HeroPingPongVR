@@ -1,0 +1,1586 @@
+#include "Renderer.h"
+#include "MeshBuilder.h"
+#include "Shaders.h"
+
+#include <EGL/egl.h>
+#include <GLES3/gl32.h>
+#include <GLES2/gl2ext.h>
+#include <android/log.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace hpp {
+
+namespace {
+
+constexpr const char* kLogTag = "HeroPingPongRenderer";
+
+#define HPP_LOGI(...) __android_log_print(ANDROID_LOG_INFO, kLogTag, __VA_ARGS__)
+#define HPP_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, kLogTag, __VA_ARGS__)
+
+// Typedefs proprios para evitar conflito com headers NDK
+using PfnFramebufferTextureMultiviewOvr = void (GL_APIENTRYP)(
+    GLenum target, GLenum attachment, GLuint texture, GLint level,
+    GLint baseViewIndex, GLsizei numViews);
+
+using PfnFramebufferTextureMultisampleMultiviewOvr = void (GL_APIENTRYP)(
+    GLenum target, GLenum attachment, GLuint texture, GLint level,
+    GLsizei samples, GLint baseViewIndex, GLsizei numViews);
+
+using PfnFramebufferTexture2DMultisampleExt = void (GL_APIENTRYP)(
+    GLenum target, GLenum attachment, GLenum textarget, GLuint texture,
+    GLint level, GLsizei samples);
+
+// ============================================================================
+// Estruturas std140 para UBOs (Adreno 650: apenas Mat4 e Vec4)
+// ============================================================================
+struct alignas(16) ScenePresetUboData {
+    Mat4 uViewProj[2]{};
+    Vec4 uEyePos[2]{};
+    Vec4 uLightDir{0.35f, 0.88f, 0.32f, 0.0f};
+    Vec4 uPresetParams{};    // x: presetId, y: timeSec, z: hatchStrength, w: outlineScale
+    Vec4 uShadowTint{};      // rgb: shadow tint, a: stepMixSharpness
+    Vec4 uInkColor{};        // rgb: ink color, a: fresnelInkThreshold
+    Vec4 uSelectiveFlags{};  // x: mangaBWMode, y: speedlineAlpha, z: tableHeight, w: reserved
+};
+static_assert(sizeof(ScenePresetUboData) == 240, "ScenePresetUboData std140 size mismatch");
+
+struct alignas(16) ObjectUboData {
+    Mat4 uModel = Mat4::Identity();
+    Vec4 uMaterialParams{}; // x: matType, y: rimStrength, z: inkEdgePower, w: emissiveBoost
+    Vec4 uAccentColor{};    // rgb: accent, a: auraPulse/alpha
+    Vec4 uBaseTint{1.0f, 1.0f, 1.0f, 1.0f}; // rgb: multiplicador de cor base
+    std::array<Mat4, 14> uJointMats{};
+};
+static_assert(sizeof(ObjectUboData) == 1008, "ObjectUboData std140 size mismatch");
+
+struct RibbonVertex {
+    Vec3 pos{};
+    Vec3 tangent{};
+    Vec4 data{}; // x: uProgress, y: side (-1/+1), z: halfWidthMeters, w: speedNorm
+};
+
+struct ShockwaveInstance {
+    Mat4 model = Mat4::Identity();
+    Vec4 color{1.0f, 1.0f, 1.0f, 1.0f};
+    float progress = 0.0f;
+};
+
+struct UiQuadInstance {
+    Mat4 model = Mat4::Identity();
+    Vec4 color{1.0f, 1.0f, 1.0f, 1.0f};
+    Vec4 uvRect{0.0f, 0.0f, 1.0f, 1.0f};
+    float textured = 0.0f;
+};
+
+struct UiLineInstance {
+    Vec4 startRad{}; // xyz = start, w = radius
+    Vec4 endPad{};   // xyz = end
+    Vec4 color{};
+};
+
+struct GpuMesh {
+    GLuint vao = 0;
+    GLuint vbo = 0;
+    GLuint ibo = 0;
+    GLsizei indexCount = 0;
+};
+
+struct CachedFbo {
+    GLuint texId = 0;
+    GLuint fbo = 0;
+    uint8_t eye = 0;
+    bool msaaActive = false;
+};
+
+struct ShaderProgram {
+    GLuint id = 0;
+    GLint uViewIndex = -1;
+};
+
+struct ShaderSet {
+    bool compiled = false;
+    bool multiview = false;
+
+    ShaderProgram toon;
+    ShaderProgram outline;
+    GLint uOutlineWidthMeters = -1;
+
+    ShaderProgram net;
+    GLint uNetColor = -1;
+
+    ShaderProgram ribbon;
+    GLint uTrailColors = -1;
+    GLint uTrailState = -1;
+
+    ShaderProgram shockwave;
+    ShaderProgram contactShadow;
+
+    ShaderProgram speedlines;
+    GLint uSpeedlineParams = -1;
+
+    ShaderProgram uiQuad;
+    GLint uFontAtlas = -1;
+
+    ShaderProgram uiLine;
+};
+
+struct PresetVisualTokens {
+    Vec4 clearColor;
+    Vec4 shadowTint;
+    Vec4 inkColor;
+    Vec4 floorColor;
+    Vec4 wallColor;
+    Vec4 tableColor;
+    Vec4 tableLineColor;
+    Vec4 netColor;
+    Vec4 ballColor;
+    float hatchStrength;
+    float outlineScale;
+    float mangaBWMode;
+};
+
+PresetVisualTokens GetPresetTokens(VisualPreset preset) {
+    switch (preset) {
+    case VisualPreset::MangaBW:
+        return {
+            {0.10f, 0.10f, 0.11f, 1.0f},
+            {0.035f, 0.039f, 0.051f, 1.0f},
+            {0.020f, 0.020f, 0.027f, 0.28f},
+            {0.831f, 0.816f, 0.780f, 1.0f},
+            {0.925f, 0.914f, 0.882f, 1.0f},
+            {0.102f, 0.110f, 0.133f, 1.0f},
+            {0.957f, 0.945f, 0.918f, 1.0f},
+            {0.82f, 0.82f, 0.84f, 0.95f},
+            {1.0f, 0.420f, 0.102f, 1.0f}, // Bola laranja selective color!
+            0.90f, 1.35f, 1.0f
+        };
+    case VisualPreset::TournamentClean:
+        return {
+            {0.043f, 0.067f, 0.118f, 1.0f},
+            {0.043f, 0.071f, 0.125f, 1.0f},
+            {0.059f, 0.090f, 0.165f, 0.0f}, // Sem Fresnel ink no cenario
+            {0.118f, 0.161f, 0.231f, 1.0f},
+            {0.071f, 0.102f, 0.161f, 1.0f},
+            {0.075f, 0.306f, 0.557f, 1.0f},
+            {1.0f, 1.0f, 1.0f, 1.0f},
+            {0.78f, 0.82f, 0.88f, 0.96f},
+            {1.0f, 1.0f, 1.0f, 1.0f},
+            0.0f, 0.55f, 0.0f
+        };
+    case VisualPreset::YuasaInk:
+    default:
+        return {
+            {0.11f, 0.13f, 0.18f, 1.0f},
+            {0.125f, 0.161f, 0.259f, 1.0f},
+            {0.039f, 0.047f, 0.071f, 0.22f},
+            {0.659f, 0.408f, 0.220f, 1.0f},
+            {0.835f, 0.808f, 0.753f, 1.0f},
+            {0.055f, 0.514f, 0.392f, 1.0f},
+            {0.973f, 0.980f, 0.988f, 1.0f},
+            {0.14f, 0.18f, 0.24f, 0.96f},
+            {1.0f, 1.0f, 1.0f, 1.0f},
+            0.45f, 1.0f, 0.0f
+        };
+    }
+}
+
+Vec4 GetOpponentAuraColor(OpponentId id) {
+    switch (id) {
+    case OpponentId::Smile:  return {0.00f, 0.94f, 1.00f, 1.0f}; // Cyan eletrico
+    case OpponentId::Peco:   return {1.00f, 0.82f, 0.40f, 1.0f}; // Estrela dourada
+    case OpponentId::Dragon: return {0.96f, 0.65f, 0.08f, 1.0f}; // Ouro imperial
+    case OpponentId::Kong:   return {0.06f, 0.73f, 0.51f, 1.0f}; // Jade vivo
+    default:                 return {0.00f, 0.94f, 1.00f, 1.0f};
+    }
+}
+
+size_t AlignUp(size_t value, size_t alignment) {
+    if (alignment <= 1) return value;
+    return ((value + alignment - 1) / alignment) * alignment;
+}
+
+Quat QuatFromNormalY(const Vec3& normal) {
+    const Vec3 up{0.0f, 1.0f, 0.0f};
+    const Vec3 n = Normalized(normal, up);
+    const float d = Dot(up, n);
+    if (d > 0.9995f) return Quat::Identity();
+    if (d < -0.9995f) return Quat::FromAxisAngle({1.0f, 0.0f, 0.0f}, kPi);
+    const Vec3 axis = Normalized(Cross(up, n));
+    return Quat::FromAxisAngle(axis, std::acos(Clamp(d, -1.0f, 1.0f)));
+}
+
+Quat QuatAimDir(const Vec3& fromAxisLocal, const Vec3& targetDir) {
+    const Vec3 f = Normalized(fromAxisLocal);
+    const Vec3 t = Normalized(targetDir, f);
+    const float d = Dot(f, t);
+    if (d > 0.9995f) return Quat::Identity();
+    if (d < -0.9995f) {
+        Vec3 ortho = Cross(f, {1.0f, 0.0f, 0.0f});
+        if (LengthSq(ortho) < 1e-4f) ortho = Cross(f, {0.0f, 0.0f, 1.0f});
+        return Quat::FromAxisAngle(Normalized(ortho), kPi);
+    }
+    return Quat::FromAxisAngle(Normalized(Cross(f, t)), std::acos(Clamp(d, -1.0f, 1.0f)));
+}
+
+GLuint CompileShader(GLenum type, const char* prefix, const char* source, const char* debugName) {
+    const GLuint shader = glCreateShader(type);
+    if (!shader) return 0;
+
+    const char* sources[2] = {prefix, source};
+    glShaderSource(shader, 2, sources, nullptr);
+    glCompileShader(shader);
+
+    GLint ok = GL_FALSE;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (ok != GL_TRUE) {
+        char logBuf[1024]{};
+        glGetShaderInfoLog(shader, sizeof(logBuf), nullptr, logBuf);
+        HPP_LOGE("Shader compile error (%s): %s", debugName, logBuf);
+        glDeleteShader(shader);
+        return 0;
+    }
+    return shader;
+}
+
+ShaderProgram LinkProgram(const char* vertSrc, const char* fragSrc, bool useMultiview, const char* name) {
+    const char* vertPrefix = useMultiview
+        ? "#version 320 es\n#define USE_MULTIVIEW 1\n"
+        : "#version 320 es\n";
+    const char* fragPrefix = "#version 320 es\n";
+
+    const GLuint vs = CompileShader(GL_VERTEX_SHADER, vertPrefix, vertSrc, name);
+    const GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fragPrefix, fragSrc, name);
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        return {};
+    }
+
+    const GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glLinkProgram(prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+
+    GLint ok = GL_FALSE;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (ok != GL_TRUE) {
+        char logBuf[1024]{};
+        glGetProgramInfoLog(prog, sizeof(logBuf), nullptr, logBuf);
+        HPP_LOGE("Program link error (%s): %s", name, logBuf);
+        glDeleteProgram(prog);
+        return {};
+    }
+
+    const GLuint sceneIdx = glGetUniformBlockIndex(prog, "ScenePresetUBO");
+    if (sceneIdx != GL_INVALID_INDEX) glUniformBlockBinding(prog, sceneIdx, 1);
+    const GLuint objIdx = glGetUniformBlockIndex(prog, "ObjectUBO");
+    if (objIdx != GL_INVALID_INDEX) glUniformBlockBinding(prog, objIdx, 2);
+
+    ShaderProgram sp{};
+    sp.id = prog;
+    if (!useMultiview) {
+        sp.uViewIndex = glGetUniformLocation(prog, "uViewIndex");
+    }
+    return sp;
+}
+
+void DestroyProgram(ShaderProgram& sp) {
+    if (sp.id) {
+        glDeleteProgram(sp.id);
+        sp.id = 0;
+    }
+    sp.uViewIndex = -1;
+}
+
+void DestroyShaderSet(ShaderSet& set) {
+    DestroyProgram(set.toon);
+    DestroyProgram(set.outline);
+    DestroyProgram(set.net);
+    DestroyProgram(set.ribbon);
+    DestroyProgram(set.shockwave);
+    DestroyProgram(set.contactShadow);
+    DestroyProgram(set.speedlines);
+    DestroyProgram(set.uiQuad);
+    DestroyProgram(set.uiLine);
+    set.compiled = false;
+}
+
+bool CompileShaderSet(ShaderSet& set, bool useMultiview) {
+    DestroyShaderSet(set);
+    set.multiview = useMultiview;
+
+    set.toon = LinkProgram(Shaders::kYuasaToonVert, Shaders::kYuasaToonFrag, useMultiview, "YuasaToon");
+    set.outline = LinkProgram(Shaders::kInkOutlineVert, Shaders::kInkOutlineFrag, useMultiview, "InkOutline");
+    set.net = LinkProgram(Shaders::kNetGridVert, Shaders::kNetGridFrag, useMultiview, "NetGrid");
+    set.ribbon = LinkProgram(Shaders::kBallRibbonVert, Shaders::kBallRibbonFrag, useMultiview, "BallRibbon");
+    set.shockwave = LinkProgram(Shaders::kShockwaveVert, Shaders::kShockwaveFrag, useMultiview, "Shockwave");
+    set.contactShadow = LinkProgram(Shaders::kContactShadowVert, Shaders::kContactShadowFrag, useMultiview, "ContactShadow");
+    set.speedlines = LinkProgram(Shaders::kSpeedlinesVert, Shaders::kSpeedlinesFrag, useMultiview, "Speedlines");
+    set.uiQuad = LinkProgram(Shaders::kUiQuadVert, Shaders::kUiQuadFrag, useMultiview, "UiQuad");
+    set.uiLine = LinkProgram(Shaders::kUiLineVert, Shaders::kUiLineFrag, useMultiview, "UiLine");
+
+    if (!set.toon.id || !set.outline.id || !set.net.id || !set.ribbon.id ||
+        !set.shockwave.id || !set.contactShadow.id || !set.speedlines.id ||
+        !set.uiQuad.id || !set.uiLine.id) {
+        DestroyShaderSet(set);
+        return false;
+    }
+
+    set.uOutlineWidthMeters = glGetUniformLocation(set.outline.id, "uOutlineWidthMeters");
+    set.uNetColor = glGetUniformLocation(set.net.id, "uNetColor");
+    set.uTrailColors = glGetUniformLocation(set.ribbon.id, "uTrailColors");
+    set.uTrailState = glGetUniformLocation(set.ribbon.id, "uTrailState");
+    set.uSpeedlineParams = glGetUniformLocation(set.speedlines.id, "uSpeedlineParams");
+    set.uFontAtlas = glGetUniformLocation(set.uiQuad.id, "uFontAtlas");
+
+    set.compiled = true;
+    return true;
+}
+
+GpuMesh UploadMesh(const MeshData& data) {
+    GpuMesh mesh{};
+    if (data.vertices.empty() || data.indices.empty()) return mesh;
+
+    glGenVertexArrays(1, &mesh.vao);
+    glGenBuffers(1, &mesh.vbo);
+    glGenBuffers(1, &mesh.ibo);
+
+    glBindVertexArray(mesh.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, mesh.vbo);
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(data.vertices.size() * sizeof(Vertex)),
+                 data.vertices.data(), GL_STATIC_DRAW);
+
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, mesh.ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(data.indices.size() * sizeof(uint16_t)),
+                 data.indices.data(), GL_STATIC_DRAW);
+
+    const GLsizei stride = static_cast<GLsizei>(sizeof(Vertex));
+    // loc 0: pos
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(offsetof(Vertex, pos)));
+    // loc 1: normal
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(offsetof(Vertex, normal)));
+    // loc 2: uv
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(offsetof(Vertex, uv)));
+    // loc 3: color
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(offsetof(Vertex, color)));
+    // loc 4: smoothNormal
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(offsetof(Vertex, smoothNormal)));
+    // loc 5: jointIdx
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void*>(offsetof(Vertex, jointIdx)));
+
+    glBindVertexArray(0);
+    mesh.indexCount = static_cast<GLsizei>(data.indices.size());
+    return mesh;
+}
+
+void DestroyMesh(GpuMesh& mesh) {
+    if (mesh.ibo) { glDeleteBuffers(1, &mesh.ibo); mesh.ibo = 0; }
+    if (mesh.vbo) { glDeleteBuffers(1, &mesh.vbo); mesh.vbo = 0; }
+    if (mesh.vao) { glDeleteVertexArrays(1, &mesh.vao); mesh.vao = 0; }
+    mesh.indexCount = 0;
+}
+
+struct OpponentMeshes {
+    GpuMesh body;
+    GpuMesh chest;
+    GpuMesh eyes;
+    GpuMesh aura;
+};
+
+void DestroyOpponentMeshes(OpponentMeshes& om) {
+    DestroyMesh(om.body);
+    DestroyMesh(om.chest);
+    DestroyMesh(om.eyes);
+    DestroyMesh(om.aura);
+}
+
+} // namespace
+
+// ============================================================================
+// Renderer::Impl
+// ============================================================================
+struct Renderer::Impl {
+    XrCapabilities caps{};
+    bool initialized = false;
+    std::chrono::steady_clock::time_point startTime = std::chrono::steady_clock::now();
+
+    // Extensoes GL carregadas via eglGetProcAddress
+    PfnFramebufferTextureMultiviewOvr pfnFbTexMultiview = nullptr;
+    PfnFramebufferTextureMultisampleMultiviewOvr pfnFbTexMsaaMultiview = nullptr;
+    PfnFramebufferTexture2DMultisampleExt pfnFbTex2DMsaaExt = nullptr;
+
+    // FBOs e depth cache
+    uint32_t cachedGeneration = UINT32_MAX;
+    bool cachedMultiview = false;
+    uint8_t cachedMsaa = 0;
+    uint32_t cachedW = 0;
+    uint32_t cachedH = 0;
+    GLuint depthTex = 0;
+    std::vector<CachedFbo> cachedFbos;
+
+    // Shaders (Multiview + 2-pass fallback)
+    ShaderSet mvShaders;
+    ShaderSet spShaders;
+    bool mvCompileAttempted = false;
+
+    // UBOs
+    GLuint sceneUbo = 0;
+    GLuint objUbo = 0;
+    size_t objUboStride = 1024;
+    static constexpr uint32_t kMaxObjSlots = 128;
+    uint32_t nextObjSlot = 0;
+
+    // Malhas estaticas
+    GpuMesh dojoFloorMesh;
+    GpuMesh dojoWallsMesh;
+    GpuMesh boxMesh;
+    GpuMesh cylMesh;
+    GpuMesh tableTopMesh;
+    GpuMesh netMesh;
+    GpuMesh ballMesh;
+    GpuMesh paddleBladeMesh;
+    GpuMesh paddleHandleMesh;
+    std::array<OpponentMeshes, 4> opponents{};
+
+    // Buffers dinamicos pre-alocados (zero alocacao por frame)
+    GLuint ribbonVao = 0;
+    GLuint ribbonVbo = 0;
+    std::array<RibbonVertex, kMaxTrailPoints * 2> ribbonVerts{};
+
+    GLuint shockwaveVao = 0;
+    GLuint shockwaveQuadVbo = 0;
+    GLuint shockwaveInstVbo = 0;
+    std::array<ShockwaveInstance, kMaxImpactSparks + 1> shockwaveInstances{};
+
+    GLuint speedlinesVao = 0;
+    GLuint speedlinesVbo = 0;
+
+    GLuint uiQuadVao = 0;
+    GLuint uiQuadMeshVbo = 0;
+    GLuint uiQuadInstVbo = 0;
+    std::array<UiQuadInstance, kMaxUiQuads> uiQuadInstances{};
+
+    GLuint uiLineVao = 0;
+    GLuint uiLineMeshVbo = 0;
+    GLuint uiLineInstVbo = 0;
+    std::array<UiLineInstance, kMaxUiLines> uiLineInstances{};
+
+    // Atlas de fonte da UI 3D
+    GLuint fontTex = 0;
+    GLuint fallbackWhiteTex = 0;
+    uint32_t cachedFontVersion = 0;
+
+    // Cache de bindings GL (Adreno 650: evita glUseProgram / glBindVertexArray redundantes)
+    GLuint boundProgram = 0;
+    GLuint boundVao = 0;
+
+    void ResetGlStateCache() {
+        boundProgram = 0;
+        boundVao = 0;
+    }
+
+    void UseProgramCached(GLuint prog) {
+        if (boundProgram != prog) {
+            glUseProgram(prog);
+            boundProgram = prog;
+        }
+    }
+
+    void BindVaoCached(GLuint vao) {
+        if (boundVao != vao) {
+            glBindVertexArray(vao);
+            boundVao = vao;
+        }
+    }
+
+    void DestroyFramebuffers() {
+        for (auto& entry : cachedFbos) {
+            if (entry.fbo) glDeleteFramebuffers(1, &entry.fbo);
+        }
+        cachedFbos.clear();
+        if (depthTex) {
+            glDeleteTextures(1, &depthTex);
+            depthTex = 0;
+        }
+        cachedGeneration = UINT32_MAX;
+    }
+
+    bool EnsureTargetSetup(const FrameRenderTarget& target) {
+        if (cachedGeneration == target.swapchainGeneration &&
+            cachedMultiview == target.isMultiview &&
+            cachedMsaa == target.msaaSamples &&
+            cachedW == target.width &&
+            cachedH == target.height &&
+            depthTex != 0) {
+            return true;
+        }
+
+        DestroyFramebuffers();
+
+        cachedGeneration = target.swapchainGeneration;
+        cachedMultiview = target.isMultiview;
+        cachedMsaa = target.msaaSamples;
+        cachedW = std::max<uint32_t>(1, target.width);
+        cachedH = std::max<uint32_t>(1, target.height);
+
+        glGenTextures(1, &depthTex);
+        if (target.isMultiview) {
+            glBindTexture(GL_TEXTURE_2D_ARRAY, depthTex);
+            glTexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_DEPTH_COMPONENT24,
+                           static_cast<GLsizei>(cachedW),
+                           static_cast<GLsizei>(cachedH), 2);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+        } else {
+            glBindTexture(GL_TEXTURE_2D, depthTex);
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT24,
+                           static_cast<GLsizei>(cachedW),
+                           static_cast<GLsizei>(cachedH));
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
+        return true;
+    }
+
+    GLuint GetOrCreateFbo(GLuint colorTex, uint8_t eye, bool isMultiview, uint8_t requestedSamples) {
+        for (const auto& entry : cachedFbos) {
+            if (entry.texId == colorTex && entry.eye == eye) {
+                return entry.fbo;
+            }
+        }
+
+        GLuint fbo = 0;
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+
+        const int32_t maxSamples = std::max(1, caps.maxGlSamples);
+        const GLsizei samples = static_cast<GLsizei>(
+            std::min<int32_t>(std::max<int32_t>(1, requestedSamples), maxSamples));
+
+        bool msaaUsed = false;
+        GLenum status = GL_FRAMEBUFFER_UNDEFINED;
+
+        if (isMultiview) {
+            if (samples > 1 && caps.glMultiviewMsaaRtt && pfnFbTexMsaaMultiview) {
+                pfnFbTexMsaaMultiview(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, colorTex, 0, samples, 0, 2);
+                pfnFbTexMsaaMultiview(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, depthTex, 0, samples, 0, 2);
+                status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+                msaaUsed = (status == GL_FRAMEBUFFER_COMPLETE);
+            }
+            if (!msaaUsed && pfnFbTexMultiview) {
+                pfnFbTexMultiview(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, colorTex, 0, 0, 2);
+                pfnFbTexMultiview(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, depthTex, 0, 0, 2);
+                status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+            }
+        } else {
+            if (samples > 1 && caps.glExtMsaaRtt && pfnFbTex2DMsaaExt) {
+                pfnFbTex2DMsaaExt(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorTex, 0, samples);
+                pfnFbTex2DMsaaExt(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depthTex, 0, samples);
+                status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+                msaaUsed = (status == GL_FRAMEBUFFER_COMPLETE);
+            }
+            if (!msaaUsed) {
+                glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorTex, 0);
+                glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depthTex, 0);
+                status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
+            }
+        }
+
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+            HPP_LOGE("FBO incomplete (status=0x%x, multiview=%d, samples=%d)", status, isMultiview ? 1 : 0, samples);
+        }
+
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        cachedFbos.push_back({colorTex, fbo, eye, msaaUsed});
+        return fbo;
+    }
+
+    uint32_t PushObjectUbo(const ObjectUboData& data, bool withJoints) {
+        glBindBuffer(GL_UNIFORM_BUFFER, objUbo);
+        if (nextObjSlot >= kMaxObjSlots) {
+            glBufferData(GL_UNIFORM_BUFFER,
+                         static_cast<GLsizeiptr>(kMaxObjSlots * objUboStride),
+                         nullptr, GL_STREAM_DRAW);
+            nextObjSlot = 0;
+        }
+        const uint32_t slot = nextObjSlot++;
+        const GLintptr offset = static_cast<GLintptr>(slot * objUboStride);
+        const GLsizeiptr bytes = withJoints
+            ? static_cast<GLsizeiptr>(sizeof(ObjectUboData))
+            : static_cast<GLsizeiptr>(offsetof(ObjectUboData, uJointMats));
+
+        glBufferSubData(GL_UNIFORM_BUFFER, offset, bytes, &data);
+        glBindBufferRange(GL_UNIFORM_BUFFER, 2, objUbo, offset, sizeof(ObjectUboData));
+        return slot;
+    }
+
+    void DrawMeshToon(const ShaderSet& sh, const GpuMesh& mesh, const ObjectUboData& obj,
+                      bool withJoints, int viewIndex) {
+        if (!mesh.vao || mesh.indexCount == 0) return;
+        PushObjectUbo(obj, withJoints);
+        UseProgramCached(sh.toon.id);
+        if (!sh.multiview && sh.toon.uViewIndex >= 0) {
+            glUniform1i(sh.toon.uViewIndex, viewIndex);
+        }
+        BindVaoCached(mesh.vao);
+        glDrawElements(GL_TRIANGLES, mesh.indexCount, GL_UNSIGNED_SHORT, nullptr);
+    }
+
+    void DrawMeshOutline(const ShaderSet& sh, const GpuMesh& mesh, const ObjectUboData& obj,
+                         bool withJoints, float widthMeters, int viewIndex) {
+        if (!mesh.vao || mesh.indexCount == 0) return;
+        PushObjectUbo(obj, withJoints);
+        UseProgramCached(sh.outline.id);
+        if (!sh.multiview && sh.outline.uViewIndex >= 0) {
+            glUniform1i(sh.outline.uViewIndex, viewIndex);
+        }
+        if (sh.uOutlineWidthMeters >= 0) {
+            glUniform1f(sh.uOutlineWidthMeters, widthMeters);
+        }
+        BindVaoCached(mesh.vao);
+        glDrawElements(GL_TRIANGLES, mesh.indexCount, GL_UNSIGNED_SHORT, nullptr);
+    }
+
+    void UpdateFontAtlasIfNeeded(const FontAtlasDesc& fontAtlas) {
+        if (!fontAtlas.rgbaPixels || fontAtlas.width <= 0 || fontAtlas.height <= 0) {
+            return;
+        }
+        if (fontTex != 0 && cachedFontVersion == fontAtlas.version) {
+            return;
+        }
+        if (!fontTex) {
+            glGenTextures(1, &fontTex);
+        }
+        glBindTexture(GL_TEXTURE_2D, fontTex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8,
+                     fontAtlas.width, fontAtlas.height, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, fontAtlas.rgbaPixels);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        cachedFontVersion = fontAtlas.version;
+    }
+
+    void BuildOpponentJointMats(const SceneRenderState& scene, float timeSec,
+                                ObjectUboData& outObj, Mat4& outRootModel) {
+        const TableTransform& xf = scene.tableTransform;
+        const Vec3 aiPaddleTable = xf.StageToTable(scene.aiPaddleStage.pos);
+        const Vec3 ballTable = xf.StageToTable(scene.ballStage.pos);
+
+        float heightScale = 1.0f;
+        float shoulderW = 0.21f;
+        float bounceAmp = 0.015f;
+        float bounceFreq = 3.5f;
+        float leanForward = 0.14f;
+
+        switch (scene.opponent) {
+        case OpponentId::Smile:
+            heightScale = 1.00f; shoulderW = 0.20f; bounceAmp = 0.004f; bounceFreq = 2.0f; leanForward = 0.07f;
+            break;
+        case OpponentId::Peco:
+            heightScale = 0.97f; shoulderW = 0.21f; bounceAmp = 0.028f; bounceFreq = 6.2f; leanForward = 0.22f;
+            break;
+        case OpponentId::Dragon:
+            heightScale = 1.06f; shoulderW = 0.24f; bounceAmp = 0.009f; bounceFreq = 3.0f; leanForward = 0.18f;
+            break;
+        case OpponentId::Kong:
+            heightScale = 1.01f; shoulderW = 0.22f; bounceAmp = 0.014f; bounceFreq = 4.2f; leanForward = 0.20f;
+            break;
+        }
+
+        const float rootX = Clamp(aiPaddleTable.x * 0.58f, -0.82f, 0.82f);
+        const float rootZ = -(kTableHalfLength + 0.54f);
+        const Vec3 rootTable{rootX, 0.0f, rootZ};
+        const Vec3 rootStage = xf.TableToStage(rootTable);
+        const Quat rootStageRot = xf.TableToStageRot(Quat::Identity());
+        outRootModel = Mat4::TRS(rootStage, rootStageRot, {1.0f, 1.0f, 1.0f});
+
+        // Posicao relativa da bola e da raquete no espaco local do personagem (Y-up, frente = +Z)
+        const Vec3 paddleChar = aiPaddleTable - rootTable;
+        const Vec3 ballChar = ballTable - rootTable;
+
+        const float bounceY = std::abs(std::sin(timeSec * bounceFreq)) * bounceAmp;
+        const float torsoYaw = Clamp(paddleChar.x * 0.55f, -0.45f, 0.45f);
+        const Quat chestRot = Quat::FromEulerYXZ(torsoYaw, leanForward, 0.0f);
+
+        const float pelvisY = 0.90f * heightScale + bounceY;
+        const float waistY = pelvisY + 0.07f * heightScale;
+        const float chestY = pelvisY + 0.24f * heightScale;
+        const Vec3 headPos{0.0f, pelvisY + 0.55f * heightScale, std::sin(leanForward) * 0.14f};
+
+        const float headYaw = Clamp(std::atan2(ballChar.x, std::max(0.35f, ballChar.z)), -0.55f, 0.55f);
+        const float headPitch = Clamp(-(ballChar.y - headPos.y) * 0.35f, -0.30f, 0.30f);
+        const Quat headRot = Quat::FromEulerYXZ(headYaw, headPitch, 0.0f);
+
+        outObj.uJointMats[0] = Mat4::TRS({0.0f, pelvisY, 0.0f}, Quat::Identity());
+        outObj.uJointMats[1] = Mat4::TRS({0.0f, waistY, 0.0f}, Quat::FromEulerYXZ(torsoYaw * 0.5f, leanForward * 0.5f, 0.0f));
+        outObj.uJointMats[2] = Mat4::TRS({0.0f, chestY, 0.0f}, chestRot);
+        outObj.uJointMats[3] = Mat4::TRS(headPos, headRot);
+        outObj.uJointMats[4] = outObj.uJointMats[3];
+
+        // Braco esquerdo em guarda
+        const Vec3 lShoulderPos = Vec3{0.0f, chestY, 0.0f} + chestRot.RotateVec({-shoulderW - 0.045f, 0.24f, 0.0f});
+        const Quat lUpperRot = chestRot * Quat::FromEulerYXZ(0.25f, -0.45f, 0.25f);
+        const Vec3 lElbowPos = lShoulderPos + lUpperRot.RotateVec({0.0f, -0.26f, 0.0f});
+        const Quat lForeRot = chestRot * Quat::FromEulerYXZ(0.45f, -1.35f, 0.10f);
+        outObj.uJointMats[5] = Mat4::TRS(lShoulderPos, lUpperRot);
+        outObj.uJointMats[6] = Mat4::TRS(lElbowPos, lForeRot);
+
+        // Braco direito (2-bone analytic aiming para aiPaddleStage!)
+        const Vec3 rShoulderPos = Vec3{0.0f, chestY, 0.0f} + chestRot.RotateVec({shoulderW + 0.045f, 0.24f, 0.0f});
+        const Vec3 targetWrist = paddleChar + Vec3{0.0f, -0.05f, -0.03f};
+        Vec3 toTarget = targetWrist - rShoulderPos;
+        const float L1 = 0.27f;
+        const float L2 = 0.26f;
+        const float d = Clamp(Length(toTarget), 0.12f, L1 + L2 - 0.02f);
+        const Vec3 dir = Normalized(toTarget, {0.0f, 0.0f, 1.0f});
+
+        // Plano de flexao do cotovelo: inclinado para fora (+X) e baixo (-Y)
+        const Vec3 bendHint = Normalized(Vec3{0.75f, -0.65f, -0.15f});
+        Vec3 bendNormal = Cross(dir, bendHint);
+        if (LengthSq(bendNormal) < 1e-4f) bendNormal = {0.0f, 1.0f, 0.0f};
+        bendNormal = Normalized(bendNormal);
+        const Vec3 orthoOut = Normalized(Cross(bendNormal, dir));
+
+        const float cosA = Clamp((L1 * L1 + d * d - L2 * L2) / (2.0f * L1 * d), -1.0f, 1.0f);
+        const float sinA = std::sqrt(std::max(0.0f, 1.0f - cosA * cosA));
+        const Vec3 rElbowPos = rShoulderPos + dir * (L1 * cosA) + orthoOut * (L1 * sinA);
+
+        const Quat rUpperRot = QuatAimDir({0.0f, -1.0f, 0.0f}, rElbowPos - rShoulderPos);
+        const Quat rForeRot = QuatAimDir({0.0f, -1.0f, 0.0f}, targetWrist - rElbowPos);
+        outObj.uJointMats[7] = Mat4::TRS(rShoulderPos, rUpperRot);
+        outObj.uJointMats[8] = Mat4::TRS(rElbowPos, rForeRot);
+        outObj.uJointMats[9] = Mat4::TRS(targetWrist, Quat::Identity());
+
+        // Pernas plantadas no chao
+        const float stanceX = (scene.opponent == OpponentId::Dragon || scene.opponent == OpponentId::Kong) ? 0.17f : 0.13f;
+        outObj.uJointMats[10] = Mat4::TRS({-stanceX, 0.86f * heightScale, 0.02f}, Quat::FromEulerYXZ(0.10f, 0.0f, -0.05f));
+        outObj.uJointMats[11] = Mat4::TRS({ stanceX, 0.86f * heightScale, -0.04f}, Quat::FromEulerYXZ(-0.12f, 0.0f, 0.05f));
+        outObj.uJointMats[12] = Mat4::Identity();
+        outObj.uJointMats[13] = Mat4::Identity();
+    }
+
+    void RenderScenePass(const ShaderSet& sh, const FrameRenderTarget& target,
+                         const SceneRenderState& scene, const UiRenderList& uiList,
+                         const PresetVisualTokens& tokens, float timeSec, int viewIndex) {
+        (void)target;
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glDepthMask(GL_TRUE);
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
+        glDisable(GL_BLEND);
+
+        auto srgbToLin = [](float c) { return std::pow(std::max(0.0f, c), 2.2f); };
+        glClearColor(srgbToLin(tokens.clearColor.x),
+                     srgbToLin(tokens.clearColor.y),
+                     srgbToLin(tokens.clearColor.z),
+                     tokens.clearColor.w);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+        const TableTransform& xf = scene.tableTransform;
+        const Mat4 tableWorldBase = Mat4::TRS(xf.floorOriginStage, Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, xf.yawRad));
+        const float th = scene.tableHeight;
+        const float legHeight = std::max(0.20f, th - kTableThickness);
+
+        // --------------------------------------------------------------------
+        // 1. PASS OPACO FRONT-TO-BACK (Ativa Early-Z / LRZ na Adreno 650 TBDR)
+        //    playerPaddle -> ball -> tableTop/legs/posts -> aiPaddle -> opponent -> dojoWalls -> dojoFloor
+        // --------------------------------------------------------------------
+        ObjectUboData obj{};
+
+        // 1a. Raquete do Jogador + Mao secundaria
+        const Mat4 playerPaddleModel = Mat4::TRS(scene.playerPaddleStage.pos, scene.playerPaddleStage.rot);
+        obj.uModel = playerPaddleModel;
+        obj.uMaterialParams = {4.0f, 0.0f, 0.0f, 0.0f}; // Lamina: mantem borracha vermelha em MangaBW
+        obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
+        obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
+        DrawMeshToon(sh, paddleBladeMesh, obj, false, viewIndex);
+
+        obj.uMaterialParams = {0.0f, 0.0f, 0.0f, 0.0f}; // Cabo madeira flared
+        DrawMeshToon(sh, paddleHandleMesh, obj, false, viewIndex);
+
+        if (scene.offhandVisible) {
+            obj.uModel = Mat4::TRS(scene.offhandPosStage, scene.offhandRotStage, {0.022f, 0.022f, 0.055f});
+            obj.uMaterialParams = {0.0f, 0.35f, 0.5f, 0.0f};
+            obj.uAccentColor = {0.2f, 0.9f, 1.0f, 1.0f};
+            obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
+            DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
+        }
+
+        // 1b. Bola 40+ ABS (matType = 4: Selective Color no MangaBW)
+        const Mat4 ballModel = Mat4::TRS(scene.ballStage.pos, scene.ballStage.visualRot);
+        if (scene.ballStage.active || scene.ballStage.heldForServe) {
+            obj.uModel = ballModel;
+            obj.uMaterialParams = {4.0f, 0.15f, 0.0f, 0.0f};
+            obj.uAccentColor = tokens.ballColor;
+            obj.uBaseTint = tokens.ballColor;
+            DrawMeshToon(sh, ballMesh, obj, false, viewIndex);
+        }
+
+        // 1c. Mesa: Tampo, Estrutura, Pernas & Postes
+        const Mat4 tableTopModel = Mat4::TRS(
+            xf.TableToStage({0.0f, th, 0.0f}),
+            Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, xf.yawRad));
+        obj.uModel = tableTopModel;
+        obj.uMaterialParams = {2.0f, 0.0f, 0.0f, 0.0f};
+        obj.uAccentColor = tokens.tableLineColor;
+        obj.uBaseTint = tokens.tableColor;
+        DrawMeshToon(sh, tableTopMesh, obj, false, viewIndex);
+
+        obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
+        obj.uModel = Mat4::TRS(
+            xf.TableToStage({0.0f, th - kTableThickness - 0.045f, 0.0f}),
+            Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, xf.yawRad),
+            {kTableHalfWidth * 0.88f, 0.045f, kTableHalfLength * 0.90f});
+        obj.uMaterialParams = {0.0f, 0.0f, 0.35f, 0.0f};
+        obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
+        DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
+
+        for (float lx : {-kTableHalfWidth * 0.78f, kTableHalfWidth * 0.78f}) {
+            for (float lz : {-kTableHalfLength * 0.75f, kTableHalfLength * 0.75f}) {
+                obj.uModel = Mat4::TRS(
+                    xf.TableToStage({lx, legHeight * 0.5f, lz}),
+                    Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, xf.yawRad),
+                    {0.025f, legHeight * 0.5f, 0.025f});
+                DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
+            }
+        }
+
+        for (float px : {-kNetHalfWidth, kNetHalfWidth}) {
+            obj.uModel = Mat4::TRS(
+                xf.TableToStage({px, th + kNetHeight * 0.5f, 0.0f}),
+                Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, xf.yawRad),
+                {0.012f, kNetHeight * 0.52f, 0.012f});
+            obj.uMaterialParams = {0.0f, 0.0f, 0.4f, 0.0f};
+            DrawMeshToon(sh, boxMesh, obj, false, viewIndex);
+        }
+
+        // 1d. Raquete da IA
+        const Mat4 aiPaddleModel = Mat4::TRS(scene.aiPaddleStage.pos, scene.aiPaddleStage.rot);
+        obj.uModel = aiPaddleModel;
+        obj.uMaterialParams = {4.0f, 0.0f, 0.0f, 0.0f};
+        obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
+        obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
+        DrawMeshToon(sh, paddleBladeMesh, obj, false, viewIndex);
+
+        obj.uMaterialParams = {0.0f, 0.0f, 0.0f, 0.0f};
+        DrawMeshToon(sh, paddleHandleMesh, obj, false, viewIndex);
+
+        // 1e. Oponente Estilizado (14 ossos rigidos)
+        const uint32_t oppIdx = std::min<uint32_t>(static_cast<uint32_t>(scene.opponent), 3u);
+        const OpponentMeshes& oppMesh = opponents[oppIdx];
+        const Vec4 auraCol = GetOpponentAuraColor(scene.opponent);
+        const float auraFactor = (scene.visualPreset == VisualPreset::TournamentClean)
+            ? scene.aiAuraIntensity * 0.5f
+            : scene.aiAuraIntensity;
+
+        ObjectUboData oppObj{};
+        Mat4 oppRootModel = Mat4::Identity();
+        BuildOpponentJointMats(scene, timeSec, oppObj, oppRootModel);
+
+        oppObj.uModel = oppRootModel;
+        oppObj.uMaterialParams = {0.0f, 0.25f + auraFactor * 0.75f, 0.0f, 0.0f};
+        oppObj.uAccentColor = auraCol;
+        DrawMeshToon(sh, oppMesh.body, oppObj, true, viewIndex);
+
+        if (scene.opponent == OpponentId::Peco) {
+            oppObj.uMaterialParams = {3.0f, 0.2f + auraFactor * 0.5f, 0.0f, 0.0f};
+            oppObj.uAccentColor = {1.0f, 0.82f, 0.40f, 1.0f};
+            DrawMeshToon(sh, oppMesh.chest, oppObj, true, viewIndex);
+        }
+
+        oppObj.uMaterialParams = {5.0f, 0.0f, 0.0f, auraFactor * 0.85f};
+        oppObj.uAccentColor = auraCol;
+        DrawMeshToon(sh, oppMesh.eyes, oppObj, true, viewIndex);
+
+        // 1f. Tamura Dojo (Paredes + Piso por ultimo para maximo Early-Z/LRZ)
+        obj.uModel = tableWorldBase;
+        obj.uMaterialParams = {6.0f, 0.0f, 0.45f, 0.0f}; // matType 6: DojoWalls + Fresnel Ink Edge
+        obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
+        obj.uBaseTint = tokens.wallColor;
+        DrawMeshToon(sh, dojoWallsMesh, obj, false, viewIndex);
+
+        obj.uModel = tableWorldBase;
+        obj.uMaterialParams = {1.0f, 0.0f, 0.0f, 0.0f}; // matType 1: WoodFloor
+        obj.uAccentColor = {0.0f, 0.0f, 0.0f, 0.0f};
+        obj.uBaseTint = tokens.floorColor;
+        DrawMeshToon(sh, dojoFloorMesh, obj, false, viewIndex);
+
+        obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
+
+        // --------------------------------------------------------------------
+        // 3. PASS INK OUTLINE (Inverted-Hull glCullFace(GL_FRONT) nos Hero Objects)
+        // --------------------------------------------------------------------
+        if (scene.animeOutlines) {
+            glCullFace(GL_FRONT);
+
+            // Tampo da mesa
+            obj.uModel = tableTopModel;
+            obj.uMaterialParams = {0.0f, 0.0f, 0.0f, 0.0f};
+            DrawMeshOutline(sh, tableTopMesh, obj, false, 0.0038f, viewIndex);
+
+            // Bola
+            if (scene.ballStage.active || scene.ballStage.heldForServe) {
+                obj.uModel = ballModel;
+                DrawMeshOutline(sh, ballMesh, obj, false, 0.0018f, viewIndex);
+            }
+
+            // Raquete Jogador & IA
+            obj.uModel = playerPaddleModel;
+            DrawMeshOutline(sh, paddleBladeMesh, obj, false, 0.0032f, viewIndex);
+            DrawMeshOutline(sh, paddleHandleMesh, obj, false, 0.0028f, viewIndex);
+
+            obj.uModel = aiPaddleModel;
+            DrawMeshOutline(sh, paddleBladeMesh, obj, false, 0.0032f, viewIndex);
+            DrawMeshOutline(sh, paddleHandleMesh, obj, false, 0.0028f, viewIndex);
+
+            // Oponente ativo
+            DrawMeshOutline(sh, oppMesh.body, oppObj, true, 0.0048f, viewIndex);
+
+            glCullFace(GL_BACK);
+        }
+
+        // --------------------------------------------------------------------
+        // 4. PASS TRANSPARENTE ORDENADO (depthWrite = false)
+        // --------------------------------------------------------------------
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_CULL_FACE);
+
+        // 4a-shadow. Sombra de Contato Dinamica da Bola (Mesa + Piso, +1 draw)
+        if (scene.ballStage.active) {
+            const Vec3 ballTable = xf.StageToTable(scene.ballStage.pos);
+            const bool overTable =
+                (ballTable.y >= th - kBallRadius * 0.5f) &&
+                (std::abs(ballTable.x) <= kTableHalfWidth) &&
+                (std::abs(ballTable.z) <= kTableHalfLength);
+            const float surfY = overTable ? (th + 0.0025f) : 0.003f;
+            const float h = overTable ? std::max(0.0f, ballTable.y - th) : std::max(0.0f, ballTable.y);
+            const float shadowRadius = kBallRadius * (1.10f + Clamp(h, 0.0f, 1.4f) * 1.15f);
+            const float shadowAlpha = 0.58f * std::exp(-h * 2.1f);
+
+            if (shadowAlpha > 0.005f) {
+                ObjectUboData shadowObj{};
+                shadowObj.uModel = Mat4::TRS(
+                    xf.TableToStage({ballTable.x, surfY, ballTable.z}),
+                    Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, xf.yawRad),
+                    {shadowRadius, 1.0f, shadowRadius});
+                shadowObj.uAccentColor = {tokens.inkColor.x, tokens.inkColor.y, tokens.inkColor.z, shadowAlpha};
+                PushObjectUbo(shadowObj, false);
+                UseProgramCached(sh.contactShadow.id);
+                if (!sh.multiview && sh.contactShadow.uViewIndex >= 0) {
+                    glUniform1i(sh.contactShadow.uViewIndex, viewIndex);
+                }
+                BindVaoCached(shockwaveVao);
+                glDrawArrays(GL_TRIANGLES, 0, 6);
+            }
+        }
+
+        // 4a. Aura de energia do oponente (matType = 7) - antes da rede para nao sobrepor a fita
+        if (auraFactor > 0.12f) {
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE); // Aditivo suave para aura
+            oppObj.uMaterialParams = {7.0f, 0.0f, 0.0f, auraFactor};
+            oppObj.uAccentColor = {auraCol.x, auraCol.y, auraCol.z, Clamp(auraFactor * 0.55f, 0.0f, 0.70f)};
+            DrawMeshToon(sh, oppMesh.aura, oppObj, true, viewIndex);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
+
+        // 4b. Malha da rede procedural analitica
+        {
+            ObjectUboData netObj{};
+            netObj.uModel = Mat4::TRS(
+                xf.TableToStage({0.0f, th, 0.0f}),
+                Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, xf.yawRad));
+            PushObjectUbo(netObj, false);
+            UseProgramCached(sh.net.id);
+            if (!sh.multiview && sh.net.uViewIndex >= 0) glUniform1i(sh.net.uViewIndex, viewIndex);
+            if (sh.uNetColor >= 0) {
+                glUniform4f(sh.uNetColor, tokens.netColor.x, tokens.netColor.y, tokens.netColor.z, tokens.netColor.w);
+            }
+            BindVaoCached(netMesh.vao);
+            glDrawElements(GL_TRIANGLES, netMesh.indexCount, GL_UNSIGNED_SHORT, nullptr);
+        }
+
+        // 4c. Impact Sparks / Shockwave Rings + Anel Diegetico Pulsante de Saque (1 draw call instanciado)
+        {
+            uint32_t activeSparks = 0;
+            for (const ImpactSpark& s : scene.sparks) {
+                if (!s.active || s.maxAgeSec <= 1e-4f) continue;
+                const float progress = Clamp(s.ageSec / s.maxAgeSec, 0.0f, 1.0f);
+                if (progress >= 1.0f) continue;
+
+                const float radius = (0.030f + 0.145f * progress) * std::max(0.4f, s.scale);
+                const Quat rot = QuatFromNormalY(s.normalStage);
+                const Vec3 pos = s.posStage + Normalized(s.normalStage) * 0.002f;
+
+                ShockwaveInstance& inst = shockwaveInstances[activeSparks++];
+                inst.model = Mat4::TRS(pos, rot, {radius, 1.0f, radius});
+                inst.color = s.color;
+                inst.progress = progress;
+                if (activeSparks >= kMaxImpactSparks) break;
+            }
+
+            if (scene.ballStage.active && scene.ballStage.heldForServe) {
+                const float pulse = std::fmod(timeSec * 1.15f, 1.0f);
+                const float serveRadius = kBallRadius * (2.6f + 1.8f * pulse);
+                const Vec4 serveColor = (scene.activeServer == MatchSide::Player)
+                    ? Vec4{0.08f, 0.92f, 1.00f, 0.58f}
+                    : Vec4{1.00f, 0.80f, 0.28f, 0.52f};
+
+                ShockwaveInstance& serveInst = shockwaveInstances[activeSparks++];
+                serveInst.model = Mat4::TRS(scene.ballStage.pos, Quat::Identity(),
+                                            {serveRadius, 1.0f, serveRadius});
+                serveInst.color = serveColor;
+                serveInst.progress = pulse;
+            }
+
+            if (activeSparks > 0) {
+                glBindBuffer(GL_ARRAY_BUFFER, shockwaveInstVbo);
+                glBufferSubData(GL_ARRAY_BUFFER, 0,
+                                static_cast<GLsizeiptr>(activeSparks * sizeof(ShockwaveInstance)),
+                                shockwaveInstances.data());
+                UseProgramCached(sh.shockwave.id);
+                if (!sh.multiview && sh.shockwave.uViewIndex >= 0) {
+                    glUniform1i(sh.shockwave.uViewIndex, viewIndex);
+                }
+                BindVaoCached(shockwaveVao);
+                glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(activeSparks));
+            }
+        }
+
+        // 4d. Ball Ribbon Trail (fita billboardada por olho colorida por SpinClass)
+        if (scene.animeBallTrail && scene.trailCount >= 2 &&
+            (scene.ballStage.active || scene.trailCount >= 3)) {
+            const uint32_t count = std::min<uint32_t>(scene.trailCount, kMaxTrailPoints);
+
+            float halfWidth = 0.008f;
+            float mode = 0.0f;
+            Vec4 headCol{0.97f, 0.98f, 1.00f, 0.42f};
+            Vec4 tailCol{0.39f, 0.45f, 0.55f, 0.08f};
+
+            switch (scene.trailSpinClass) {
+            case SpinClass::Topspin:
+                halfWidth = (scene.speedLinesIntensity > 0.25f) ? 0.017f : 0.012f;
+                mode = 2.0f;
+                if (scene.speedLinesIntensity > 0.25f) {
+                    headCol = {1.00f, 0.95f, 0.95f, 0.88f};
+                    tailCol = {0.95f, 0.14f, 0.22f, 0.15f}; // Smash Peco carmesim
+                } else {
+                    headCol = {1.00f, 0.95f, 0.78f, 0.82f};
+                    tailCol = {1.00f, 0.72f, 0.00f, 0.15f}; // Dragon dourado
+                }
+                break;
+            case SpinClass::Backspin:
+                halfWidth = 0.011f;
+                mode = 1.0f;
+                headCol = {0.88f, 0.96f, 1.00f, 0.78f};
+                tailCol = {0.00f, 0.94f, 1.00f, 0.14f}; // Smile ciano
+                break;
+            case SpinClass::Sidespin:
+                halfWidth = 0.011f;
+                mode = 3.0f;
+                headCol = {0.99f, 0.90f, 1.00f, 0.78f};
+                tailCol = {0.91f, 0.47f, 0.98f, 0.14f}; // Sidespin magenta/violeta
+                break;
+            case SpinClass::Flat:
+            default:
+                break;
+            }
+
+            // Assumimos trailPointsStage[0] = mais antigo ou mais novo?
+            // Calculamos tangente de forma simetrica independente da direcao,
+            // e tratamos [count - 1] como cabeca (perto da bola) se estiver mais perto de ballStage.pos!
+            const bool lastIsHead =
+                LengthSq(scene.trailPointsStage[count - 1] - scene.ballStage.pos) <=
+                LengthSq(scene.trailPointsStage[0] - scene.ballStage.pos);
+
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint32_t srcIdx = lastIsHead ? (count - 1 - i) : i;
+                const Vec3& p = scene.trailPointsStage[srcIdx];
+                Vec3 tang{0.0f, 0.0f, 1.0f};
+                if (count >= 2) {
+                    const uint32_t pPrev = (srcIdx > 0) ? (srcIdx - 1) : srcIdx;
+                    const uint32_t pNext = (srcIdx + 1 < count) ? (srcIdx + 1) : srcIdx;
+                    tang = Normalized(scene.trailPointsStage[pNext] - scene.trailPointsStage[pPrev], {0.0f, 0.0f, 1.0f});
+                }
+                const float uProg = static_cast<float>(i) / static_cast<float>(count - 1);
+                ribbonVerts[i * 2 + 0] = {p, tang, {uProg, -1.0f, halfWidth, 1.0f}};
+                ribbonVerts[i * 2 + 1] = {p, tang, {uProg,  1.0f, halfWidth, 1.0f}};
+            }
+
+            glBindBuffer(GL_ARRAY_BUFFER, ribbonVbo);
+            glBufferSubData(GL_ARRAY_BUFFER, 0,
+                            static_cast<GLsizeiptr>(count * 2 * sizeof(RibbonVertex)),
+                            ribbonVerts.data());
+
+            UseProgramCached(sh.ribbon.id);
+            if (!sh.multiview && sh.ribbon.uViewIndex >= 0) {
+                glUniform1i(sh.ribbon.uViewIndex, viewIndex);
+            }
+            if (sh.uTrailColors >= 0) {
+                const float cols[8] = {
+                    headCol.x, headCol.y, headCol.z, headCol.w,
+                    tailCol.x, tailCol.y, tailCol.z, tailCol.w
+                };
+                glUniform4fv(sh.uTrailColors, 2, cols);
+            }
+            if (sh.uTrailState >= 0) {
+                glUniform4f(sh.uTrailState, mode, timeSec * 12.0f, 1.0f, timeSec);
+            }
+            BindVaoCached(ribbonVao);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, static_cast<GLsizei>(count * 2));
+        }
+
+        // 4e. UI 3D Diegetica (Paineis, Texto & Raio Laser)
+        glDepthFunc(GL_LEQUAL);
+        if (uiList.quadCount > 0) {
+            const uint32_t qCount = std::min<uint32_t>(uiList.quadCount, kMaxUiQuads);
+            for (uint32_t i = 0; i < qCount; ++i) {
+                const UiQuad& q = uiList.quads[i];
+                UiQuadInstance& inst = uiQuadInstances[i];
+                inst.model = Mat4::TRS(q.centerStage, q.rotStage, {q.sizeMeters.x, q.sizeMeters.y, 1.0f});
+                inst.color = q.color;
+                inst.uvRect = {q.uvMin.x, q.uvMin.y, q.uvMax.x, q.uvMax.y};
+                inst.textured = (q.textured && fontTex != 0) ? 1.0f : 0.0f;
+            }
+            glBindBuffer(GL_ARRAY_BUFFER, uiQuadInstVbo);
+            glBufferSubData(GL_ARRAY_BUFFER, 0,
+                            static_cast<GLsizeiptr>(qCount * sizeof(UiQuadInstance)),
+                            uiQuadInstances.data());
+
+            UseProgramCached(sh.uiQuad.id);
+            if (!sh.multiview && sh.uiQuad.uViewIndex >= 0) {
+                glUniform1i(sh.uiQuad.uViewIndex, viewIndex);
+            }
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, fontTex ? fontTex : fallbackWhiteTex);
+            if (sh.uFontAtlas >= 0) glUniform1i(sh.uFontAtlas, 0);
+
+            BindVaoCached(uiQuadVao);
+            glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(qCount));
+        }
+
+        if (uiList.lineCount > 0) {
+            const uint32_t lCount = std::min<uint32_t>(uiList.lineCount, kMaxUiLines);
+            for (uint32_t i = 0; i < lCount; ++i) {
+                const UiLine& l = uiList.lines[i];
+                UiLineInstance& inst = uiLineInstances[i];
+                inst.startRad = {l.startStage.x, l.startStage.y, l.startStage.z, l.radiusMeters};
+                inst.endPad = {l.endStage.x, l.endStage.y, l.endStage.z, 0.0f};
+                inst.color = l.color;
+            }
+            glBindBuffer(GL_ARRAY_BUFFER, uiLineInstVbo);
+            glBufferSubData(GL_ARRAY_BUFFER, 0,
+                            static_cast<GLsizeiptr>(lCount * sizeof(UiLineInstance)),
+                            uiLineInstances.data());
+
+            UseProgramCached(sh.uiLine.id);
+            if (!sh.multiview && sh.uiLine.uViewIndex >= 0) {
+                glUniform1i(sh.uiLine.uViewIndex, viewIndex);
+            }
+            BindVaoCached(uiLineVao);
+            glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(lCount));
+        }
+
+        // 4f. Manga Speedlines Perifericas (ultimo overlay 3D, zero enjoo VR)
+        if (scene.animeSpeedLines &&
+            scene.visualPreset != VisualPreset::TournamentClean &&
+            scene.speedLinesIntensity > 0.01f) {
+            glDisable(GL_DEPTH_TEST);
+            UseProgramCached(sh.speedlines.id);
+            if (sh.uSpeedlineParams >= 0) {
+                const float alpha = Clamp(scene.speedLinesIntensity, 0.0f, 1.0f) * 0.30f;
+                const float crimson = (scene.opponent == OpponentId::Peco || scene.trailSpinClass == SpinClass::Topspin) ? 1.0f : 0.2f;
+                glUniform4f(sh.uSpeedlineParams, alpha, timeSec, crimson, 0.0f);
+            }
+            BindVaoCached(speedlinesVao);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+        }
+
+        BindVaoCached(0);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
+};
+
+// ============================================================================
+// Ciclo de Vida Publico de Renderer
+// ============================================================================
+Renderer::~Renderer() {
+    Shutdown();
+}
+
+bool Renderer::Initialize(const XrCapabilities& caps) {
+    Shutdown();
+    impl_ = new Impl();
+    impl_->caps = caps;
+
+    impl_->pfnFbTexMultiview = reinterpret_cast<PfnFramebufferTextureMultiviewOvr>(
+        eglGetProcAddress("glFramebufferTextureMultiviewOVR"));
+    impl_->pfnFbTexMsaaMultiview = reinterpret_cast<PfnFramebufferTextureMultisampleMultiviewOvr>(
+        eglGetProcAddress("glFramebufferTextureMultisampleMultiviewOVR"));
+    impl_->pfnFbTex2DMsaaExt = reinterpret_cast<PfnFramebufferTexture2DMultisampleExt>(
+        eglGetProcAddress("glFramebufferTexture2DMultisampleEXT"));
+
+    if (caps.glMultiview2) {
+        impl_->mvCompileAttempted = true;
+        if (!CompileShaderSet(impl_->mvShaders, true)) {
+            HPP_LOGE("Falha ao compilar shaders Multiview; tentando fallback 2-pass");
+            if (!CompileShaderSet(impl_->spShaders, false)) {
+                Shutdown();
+                return false;
+            }
+        }
+    } else {
+        if (!CompileShaderSet(impl_->spShaders, false)) {
+            Shutdown();
+            return false;
+        }
+    }
+
+    // UBOs std140
+    GLint uboAlign = 256;
+    glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &uboAlign);
+    impl_->objUboStride = AlignUp(sizeof(ObjectUboData), static_cast<size_t>(std::max(16, uboAlign)));
+
+    glGenBuffers(1, &impl_->sceneUbo);
+    glBindBuffer(GL_UNIFORM_BUFFER, impl_->sceneUbo);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(ScenePresetUboData), nullptr, GL_STREAM_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 1, impl_->sceneUbo);
+
+    glGenBuffers(1, &impl_->objUbo);
+    glBindBuffer(GL_UNIFORM_BUFFER, impl_->objUbo);
+    glBufferData(GL_UNIFORM_BUFFER,
+                 static_cast<GLsizeiptr>(Impl::kMaxObjSlots * impl_->objUboStride),
+                 nullptr, GL_STREAM_DRAW);
+    glBindBuffer(GL_UNIFORM_BUFFER, 0);
+
+    // Malhas estaticas do Tamura Dojo, mesa, bola, raquete e 4 oponentes
+    impl_->dojoFloorMesh = UploadMesh(MeshBuilder::CreateDojoFloor(11.0f));
+    impl_->dojoWallsMesh = UploadMesh(MeshBuilder::CreateArenaDojo());
+    impl_->boxMesh = UploadMesh(MeshBuilder::CreateBox({1.0f, 1.0f, 1.0f}, {0.16f, 0.19f, 0.25f, 1.0f}));
+    impl_->cylMesh = UploadMesh(MeshBuilder::CreateCylinder(1.0f, 2.0f, 12, {0.2f, 0.2f, 0.25f, 1.0f}, true));
+    impl_->tableTopMesh = UploadMesh(MeshBuilder::CreateTableTop(kTableHalfWidth, kTableHalfLength, kTableThickness));
+    impl_->netMesh = UploadMesh(MeshBuilder::CreateNetMesh(kNetHalfWidth, kNetHeight));
+    impl_->ballMesh = UploadMesh(MeshBuilder::CreateSphere(kBallRadius, 18, 12, {1.0f, 1.0f, 1.0f, 1.0f}));
+    impl_->paddleBladeMesh = UploadMesh(MeshBuilder::CreatePaddleBlade(
+        kPaddleRadiusX, kPaddleRadiusY, kPaddleHalfThickness,
+        {0.85f, 0.17f, 0.23f, 1.0f},
+        {0.09f, 0.10f, 0.13f, 1.0f},
+        {0.90f, 0.76f, 0.54f, 1.0f}));
+    impl_->paddleHandleMesh = UploadMesh(MeshBuilder::CreatePaddleHandle());
+
+    for (uint8_t i = 0; i < 4; ++i) {
+        const auto id = static_cast<OpponentId>(i);
+        impl_->opponents[i].body = UploadMesh(MeshBuilder::CreateOpponentBody(id));
+        impl_->opponents[i].chest = UploadMesh(MeshBuilder::CreateOpponentChestPlate(id));
+        impl_->opponents[i].eyes = UploadMesh(MeshBuilder::CreateOpponentEyesOrGlasses(id));
+        impl_->opponents[i].aura = UploadMesh(MeshBuilder::CreateOpponentAuraShell(id));
+    }
+
+    // Ribbon VAO/VBO dinamico
+    glGenVertexArrays(1, &impl_->ribbonVao);
+    glGenBuffers(1, &impl_->ribbonVbo);
+    glBindVertexArray(impl_->ribbonVao);
+    glBindBuffer(GL_ARRAY_BUFFER, impl_->ribbonVbo);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(impl_->ribbonVerts.size() * sizeof(RibbonVertex)),
+                 nullptr, GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(RibbonVertex),
+                          reinterpret_cast<const void*>(offsetof(RibbonVertex, pos)));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(RibbonVertex),
+                          reinterpret_cast<const void*>(offsetof(RibbonVertex, tangent)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(RibbonVertex),
+                          reinterpret_cast<const void*>(offsetof(RibbonVertex, data)));
+
+    // Shockwave Instanced VAO
+    static constexpr float kQuadMinus1To1[12] = {
+        -1.0f, -1.0f,  1.0f, -1.0f,  1.0f,  1.0f,
+        -1.0f, -1.0f,  1.0f,  1.0f, -1.0f,  1.0f
+    };
+    glGenVertexArrays(1, &impl_->shockwaveVao);
+    glGenBuffers(1, &impl_->shockwaveQuadVbo);
+    glGenBuffers(1, &impl_->shockwaveInstVbo);
+    glBindVertexArray(impl_->shockwaveVao);
+    glBindBuffer(GL_ARRAY_BUFFER, impl_->shockwaveQuadVbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kQuadMinus1To1), kQuadMinus1To1, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
+
+    glBindBuffer(GL_ARRAY_BUFFER, impl_->shockwaveInstVbo);
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(impl_->shockwaveInstances.size() * sizeof(ShockwaveInstance)),
+                 nullptr, GL_DYNAMIC_DRAW);
+    for (int col = 0; col < 4; ++col) {
+        glEnableVertexAttribArray(static_cast<GLuint>(1 + col));
+        glVertexAttribPointer(static_cast<GLuint>(1 + col), 4, GL_FLOAT, GL_FALSE,
+                              sizeof(ShockwaveInstance),
+                              reinterpret_cast<const void*>(offsetof(ShockwaveInstance, model) + col * 16));
+        glVertexAttribDivisor(static_cast<GLuint>(1 + col), 1);
+    }
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, sizeof(ShockwaveInstance),
+                          reinterpret_cast<const void*>(offsetof(ShockwaveInstance, color)));
+    glVertexAttribDivisor(5, 1);
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 1, GL_FLOAT, GL_FALSE, sizeof(ShockwaveInstance),
+                          reinterpret_cast<const void*>(offsetof(ShockwaveInstance, progress)));
+    glVertexAttribDivisor(6, 1);
+
+    // Speedlines NDC VAO
+    glGenVertexArrays(1, &impl_->speedlinesVao);
+    glGenBuffers(1, &impl_->speedlinesVbo);
+    glBindVertexArray(impl_->speedlinesVao);
+    glBindBuffer(GL_ARRAY_BUFFER, impl_->speedlinesVbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kQuadMinus1To1), kQuadMinus1To1, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
+
+    // UI Quad Instanced VAO (-0.5..+0.5)
+    static constexpr float kUnitQuad05[12] = {
+        -0.5f, -0.5f,  0.5f, -0.5f,  0.5f,  0.5f,
+        -0.5f, -0.5f,  0.5f,  0.5f, -0.5f,  0.5f
+    };
+    glGenVertexArrays(1, &impl_->uiQuadVao);
+    glGenBuffers(1, &impl_->uiQuadMeshVbo);
+    glGenBuffers(1, &impl_->uiQuadInstVbo);
+    glBindVertexArray(impl_->uiQuadVao);
+    glBindBuffer(GL_ARRAY_BUFFER, impl_->uiQuadMeshVbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kUnitQuad05), kUnitQuad05, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
+
+    glBindBuffer(GL_ARRAY_BUFFER, impl_->uiQuadInstVbo);
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(impl_->uiQuadInstances.size() * sizeof(UiQuadInstance)),
+                 nullptr, GL_DYNAMIC_DRAW);
+    for (int col = 0; col < 4; ++col) {
+        glEnableVertexAttribArray(static_cast<GLuint>(1 + col));
+        glVertexAttribPointer(static_cast<GLuint>(1 + col), 4, GL_FLOAT, GL_FALSE,
+                              sizeof(UiQuadInstance),
+                              reinterpret_cast<const void*>(offsetof(UiQuadInstance, model) + col * 16));
+        glVertexAttribDivisor(static_cast<GLuint>(1 + col), 1);
+    }
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, sizeof(UiQuadInstance),
+                          reinterpret_cast<const void*>(offsetof(UiQuadInstance, color)));
+    glVertexAttribDivisor(5, 1);
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, sizeof(UiQuadInstance),
+                          reinterpret_cast<const void*>(offsetof(UiQuadInstance, uvRect)));
+    glVertexAttribDivisor(6, 1);
+    glEnableVertexAttribArray(7);
+    glVertexAttribPointer(7, 1, GL_FLOAT, GL_FALSE, sizeof(UiQuadInstance),
+                          reinterpret_cast<const void*>(offsetof(UiQuadInstance, textured)));
+    glVertexAttribDivisor(7, 1);
+
+    // UI Line Instanced VAO
+    static constexpr float kSegQuad[12] = {
+        -1.0f, 0.0f,  1.0f, 0.0f,  1.0f, 1.0f,
+        -1.0f, 0.0f,  1.0f, 1.0f, -1.0f, 1.0f
+    };
+    glGenVertexArrays(1, &impl_->uiLineVao);
+    glGenBuffers(1, &impl_->uiLineMeshVbo);
+    glGenBuffers(1, &impl_->uiLineInstVbo);
+    glBindVertexArray(impl_->uiLineVao);
+    glBindBuffer(GL_ARRAY_BUFFER, impl_->uiLineMeshVbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(kSegQuad), kSegQuad, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
+
+    glBindBuffer(GL_ARRAY_BUFFER, impl_->uiLineInstVbo);
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(impl_->uiLineInstances.size() * sizeof(UiLineInstance)),
+                 nullptr, GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(UiLineInstance),
+                          reinterpret_cast<const void*>(offsetof(UiLineInstance, startRad)));
+    glVertexAttribDivisor(1, 1);
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(UiLineInstance),
+                          reinterpret_cast<const void*>(offsetof(UiLineInstance, endPad)));
+    glVertexAttribDivisor(2, 1);
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(UiLineInstance),
+                          reinterpret_cast<const void*>(offsetof(UiLineInstance, color)));
+    glVertexAttribDivisor(3, 1);
+
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+
+    // Textura fallback 1x1 branca
+    const uint8_t whitePixel[4] = {255, 255, 255, 255};
+    glGenTextures(1, &impl_->fallbackWhiteTex);
+    glBindTexture(GL_TEXTURE_2D, impl_->fallbackWhiteTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, whitePixel);
+    glBindTexture(GL_TEXTURE_2D, 0);
+
+    impl_->initialized = true;
+    HPP_LOGI("Renderer inicializado (multiview2=%d, mvMsaa=%d, extMsaa=%d, maxSamples=%d)",
+             caps.glMultiview2 ? 1 : 0, caps.glMultiviewMsaaRtt ? 1 : 0,
+             caps.glExtMsaaRtt ? 1 : 0, caps.maxGlSamples);
+    return true;
+}
+
+void Renderer::Shutdown() {
+    if (!impl_) return;
+
+    impl_->DestroyFramebuffers();
+    DestroyShaderSet(impl_->mvShaders);
+    DestroyShaderSet(impl_->spShaders);
+
+    if (impl_->sceneUbo) { glDeleteBuffers(1, &impl_->sceneUbo); impl_->sceneUbo = 0; }
+    if (impl_->objUbo) { glDeleteBuffers(1, &impl_->objUbo); impl_->objUbo = 0; }
+
+    DestroyMesh(impl_->dojoFloorMesh);
+    DestroyMesh(impl_->dojoWallsMesh);
+    DestroyMesh(impl_->boxMesh);
+    DestroyMesh(impl_->cylMesh);
+    DestroyMesh(impl_->tableTopMesh);
+    DestroyMesh(impl_->netMesh);
+    DestroyMesh(impl_->ballMesh);
+    DestroyMesh(impl_->paddleBladeMesh);
+    DestroyMesh(impl_->paddleHandleMesh);
+    for (auto& om : impl_->opponents) {
+        DestroyOpponentMeshes(om);
+    }
+
+    auto delBuf = [](GLuint& b) { if (b) { glDeleteBuffers(1, &b); b = 0; } };
+    auto delVao = [](GLuint& v) { if (v) { glDeleteVertexArrays(1, &v); v = 0; } };
+
+    delBuf(impl_->ribbonVbo);      delVao(impl_->ribbonVao);
+    delBuf(impl_->shockwaveQuadVbo); delBuf(impl_->shockwaveInstVbo); delVao(impl_->shockwaveVao);
+    delBuf(impl_->speedlinesVbo);  delVao(impl_->speedlinesVao);
+    delBuf(impl_->uiQuadMeshVbo);  delBuf(impl_->uiQuadInstVbo);  delVao(impl_->uiQuadVao);
+    delBuf(impl_->uiLineMeshVbo);  delBuf(impl_->uiLineInstVbo);  delVao(impl_->uiLineVao);
+
+    if (impl_->fontTex) { glDeleteTextures(1, &impl_->fontTex); impl_->fontTex = 0; }
+    if (impl_->fallbackWhiteTex) { glDeleteTextures(1, &impl_->fallbackWhiteTex); impl_->fallbackWhiteTex = 0; }
+
+    delete impl_;
+    impl_ = nullptr;
+}
+
+void Renderer::RenderFrame(const FrameRenderTarget& target,
+                           const SceneRenderState& scene,
+                           const FontAtlasDesc& fontAtlas,
+                           const UiRenderList& uiList) {
+    if (!impl_ || !impl_->initialized) return;
+
+    impl_->EnsureTargetSetup(target);
+    impl_->UpdateFontAtlasIfNeeded(fontAtlas);
+    impl_->ResetGlStateCache();
+
+    const float timeSec = std::chrono::duration<float>(
+        std::chrono::steady_clock::now() - impl_->startTime).count();
+
+    const PresetVisualTokens tokens = GetPresetTokens(scene.visualPreset);
+
+    // Atualiza ScenePresetUBO (binding 1)
+    ScenePresetUboData sceneUboData{};
+    sceneUboData.uViewProj[0] = target.viewProj[0];
+    sceneUboData.uViewProj[1] = target.viewProj[1];
+    sceneUboData.uEyePos[0] = {target.eyePosStage[0].x, target.eyePosStage[0].y, target.eyePosStage[0].z, 1.0f};
+    sceneUboData.uEyePos[1] = {target.eyePosStage[1].x, target.eyePosStage[1].y, target.eyePosStage[1].z, 1.0f};
+    const Vec3 lDir = Normalized({0.35f, 0.88f, 0.35f});
+    sceneUboData.uLightDir = {lDir.x, lDir.y, lDir.z, 0.0f};
+    sceneUboData.uPresetParams = {
+        static_cast<float>(scene.visualPreset),
+        timeSec,
+        tokens.hatchStrength,
+        tokens.outlineScale
+    };
+    sceneUboData.uShadowTint = tokens.shadowTint;
+    sceneUboData.uInkColor = tokens.inkColor;
+    sceneUboData.uSelectiveFlags = {
+        tokens.mangaBWMode,
+        scene.speedLinesIntensity,
+        scene.tableHeight,
+        scene.matchPointDrama ? 1.0f : 0.0f
+    };
+
+    glBindBuffer(GL_UNIFORM_BUFFER, impl_->sceneUbo);
+    glBufferData(GL_UNIFORM_BUFFER, sizeof(ScenePresetUboData), &sceneUboData, GL_STREAM_DRAW);
+    glBindBufferBase(GL_UNIFORM_BUFFER, 1, impl_->sceneUbo);
+
+    // Orphaning do buffer dinamico de ObjectUBO para evitar stalls na Adreno 650
+    glBindBuffer(GL_UNIFORM_BUFFER, impl_->objUbo);
+    glBufferData(GL_UNIFORM_BUFFER,
+                 static_cast<GLsizeiptr>(Impl::kMaxObjSlots * impl_->objUboStride),
+                 nullptr, GL_STREAM_DRAW);
+
+    glViewport(0, 0, static_cast<GLsizei>(target.width), static_cast<GLsizei>(target.height));
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+
+    const GLenum depthAttachment = GL_DEPTH_ATTACHMENT;
+
+    if (target.isMultiview && target.glColorTexArray != 0) {
+        if (!impl_->mvShaders.compiled && !impl_->mvCompileAttempted) {
+            impl_->mvCompileAttempted = true;
+            CompileShaderSet(impl_->mvShaders, true);
+        }
+        if (impl_->mvShaders.compiled) {
+            const GLuint fbo = impl_->GetOrCreateFbo(
+                target.glColorTexArray, 0, true, target.msaaSamples);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+            impl_->nextObjSlot = 0;
+            impl_->RenderScenePass(impl_->mvShaders, target, scene, uiList, tokens, timeSec, 0);
+            glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &depthAttachment);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            return;
+        }
+    }
+
+    // Fallback 2-Pass (ou se target.isMultiview == false)
+    if (!impl_->spShaders.compiled) {
+        if (!CompileShaderSet(impl_->spShaders, false)) {
+            return;
+        }
+    }
+
+    impl_->nextObjSlot = 0;
+    for (uint8_t eye = 0; eye < 2; ++eye) {
+        const GLuint colorTex = target.isMultiview ? target.glColorTexArray : target.glColorTexEye[eye];
+        if (!colorTex) continue;
+        const GLuint fbo = impl_->GetOrCreateFbo(colorTex, eye, false, target.msaaSamples);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+        impl_->RenderScenePass(impl_->spShaders, target, scene, uiList, tokens, timeSec, eye);
+        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &depthAttachment);
+    }
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+}
+
+} // namespace hpp

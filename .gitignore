@@ -1,0 +1,42 @@
+# Built application files
+*.apk
+*.ap_
+*.aab
+
+# Files for the Dalvik VM
+*.dex
+
+# Java class files
+*.class
+
+# Generated files
+gradle-app.plugin
+.gradle/
+build/
+captures/
+.externalNativeBuild
+.cxx/
+local.properties
+.idea/
+.vscode/
+*.iml
+*.hprof
+.DS_Store
+.settings/
+bin/
+temp/
+dist/
+
+# Keystore, environment & certificate files
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+
+# Compiled native test binaries
+tests/*.exe
+tests/test_core_suite
