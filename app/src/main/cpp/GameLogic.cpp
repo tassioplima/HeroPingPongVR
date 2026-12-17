@@ -262,6 +262,7 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
     glassFeedTimer_ = 0.6f;
     glassBallAirSec_ = 0.0f;
     glassXTapTimer_ = 0.0f;
+    glassPlacing_ = false;
     ballBreakCombo_ = 0;
 
     replayPlaying_ = false;
@@ -2272,30 +2273,63 @@ void GameLogic::Update(
                 wasUiBlocked_ = false;
             }
 
-            // BREAK GLASS: X (botao de baixo da mao livre) trava o ponto de queda das bolas onde a mao
-            // esta; dois toques rapidos voltam ao ponto automatico (ao lado da mao dominante)
+            // BREAK GLASS - posicionar a bola: SEGURAR X (botao de baixo da mao livre) pega a bola na mao;
+            // leve ate onde quiser e SOLTE: o ponto fica travado e as bolas infinitas caem dali.
+            // Dois toques rapidos em X voltam ao ponto automatico (ao lado da mao dominante).
             if (match_.mode == GameMode::TargetSmash) {
                 glassXTapTimer_ = std::max(0.0f, glassXTapTimer_ - dt);
                 const HandInput& lockHand = settings.oneControllerMode ? domHand : offHand;
-                const bool lockPressed = lockHand.primaryBtnJustPressed;
-                if (lockHand.tracked && lockPressed) {
+                const Hand lockHapticHand = settings.oneControllerMode ? settings.dominantHand
+                    : (settings.dominantHand == Hand::Right ? Hand::Left : Hand::Right);
+                const Vec3 handBallPos = lockHand.tracked
+                    ? tableTransform_.StageToTable(lockHand.gripPos) + Vec3{0.0f, 0.06f, 0.0f}
+                    : Vec3{};
+                if (lockHand.tracked && lockHand.primaryBtnJustPressed) {
                     if (glassXTapTimer_ > 0.0f) {
+                        // duplo toque: volta ao automatico
                         glassDropLocked_ = false;
+                        glassPlacing_ = false;
                         glassXTapTimer_ = 0.0f;
+                        glassFeedTimer_ = std::min(glassFeedTimer_, 0.15f);
                         SetBanner(match_, "DROP POINT: AUTO");
                     } else {
-                        glassDropLocked_ = true;
-                        glassDropAnchor_ = tableTransform_.StageToTable(lockHand.gripPos) + Vec3{0.0f, 0.06f, 0.0f};
-                        glassDropAnchor_.y = Clamp(glassDropAnchor_.y, tableH + 0.10f, 2.20f);
+                        glassPlacing_ = true;
                         glassXTapTimer_ = 0.40f;
-                        glassFeedTimer_ = std::min(glassFeedTimer_, 0.10f);
-                        SetBanner(match_, "DROP POINT LOCKED (2x = AUTO)");
+                        SetBanner(match_, "MOVE THE BALL - RELEASE X TO SET");
+                        HapticPulse grabHp{};
+                        grabHp.hand = lockHapticHand;
+                        grabHp.amplitude = 0.30f;
+                        grabHp.durationSec = 0.025f;
+                        grabHp.frequencyHz = 150.0f;
+                        PushHaptic(outAudioHaptics, grabHp);
+                    }
+                }
+                if (glassPlacing_) {
+                    if (lockHand.tracked && lockHand.primaryBtnDown) {
+                        // Bola presa na mao enquanto escolhe o ponto (a bola anterior some)
+                        ball_.pos = handBallPos;
+                        ball_.vel = {};
+                        ball_.spinRadPerSec = {};
+                        ball_.active = true;
+                        ball_.heldForServe = true;
+                        ExtinguishBallFire(ball_);
+                        ClearTrail();
+                        match_.phase = RallyPhase::WaitingForServe;
+                        glassFeedTimer_ = 0.0f;
+                    } else {
+                        glassPlacing_ = false;
+                        glassDropLocked_ = true;
+                        glassDropAnchor_ = lockHand.tracked ? handBallPos : glassDropAnchorLast_;
+                        glassDropAnchor_.y = Clamp(glassDropAnchor_.y, tableH + 0.10f, 2.20f);
+                        ball_.active = false;
+                        ball_.heldForServe = false;
+                        glassFeedTimer_ = 0.0f; // a primeira ja cai do ponto escolhido
+                        SetBanner(match_, "INFINITE BALLS! (HOLD X MOVE, 2x X AUTO)");
                         HapticPulse lockHp{};
-                        lockHp.hand = settings.oneControllerMode ? settings.dominantHand
-                            : (settings.dominantHand == Hand::Right ? Hand::Left : Hand::Right);
-                        lockHp.amplitude = 0.35f;
-                        lockHp.durationSec = 0.03f;
-                        lockHp.frequencyHz = 160.0f;
+                        lockHp.hand = lockHapticHand;
+                        lockHp.amplitude = 0.45f;
+                        lockHp.durationSec = 0.035f;
+                        lockHp.frequencyHz = 170.0f;
                         PushHaptic(outAudioHaptics, lockHp);
                     }
                 }
@@ -2334,6 +2368,8 @@ void GameLogic::Update(
                         touchCounter_++;
                         machineFeedTimer_ = 0.85f;
                     }
+                } else if (match_.mode == GameMode::TargetSmash && glassPlacing_) {
+                    // segurando X: bola na mao, alimentador pausado
                 } else if (match_.mode == GameMode::TargetSmash) {
                     // Bola infinita: cai sozinha do ponto de queda (ao lado da mao dominante ou travado com X)
                     ball_.active = false;
@@ -2342,7 +2378,11 @@ void GameLogic::Update(
                     if (glassFeedTimer_ <= 0.0f) {
                         const Vec3 drop = ComputeGlassDropPoint(hmdPosTable, tableH, settings);
                         glassDropAnchorLast_ = drop;
-                        physics_.ResetBall(ball_, drop, Vec3{0.0f, 0.9f, 0.0f}, {});
+                        // Queda flutuante (so a bola; o resto do jogo segue em tempo normal)
+                        const float gScale = (settings.glassDropSpeed == 0) ? 0.40f
+                                           : (settings.glassDropSpeed == 1) ? 0.22f : 1.0f;
+                        physics_.ResetBall(ball_, drop, Vec3{0.0f, 0.9f * std::sqrt(gScale), 0.0f}, {});
+                        ball_.gravityScale = gScale;
                         ExtinguishBallFire(ball_);
                         gFireEmberAccum = 0.0f;
                         ClearTrail();
@@ -2532,7 +2572,7 @@ void GameLogic::Update(
             // encerra rapido e a proxima ja cai
             if (match_.mode == GameMode::TargetSmash && ball_.active && !ball_.heldForServe) {
                 glassBallAirSec_ += simDt;
-                const float limitSec = (match_.phase == RallyPhase::ServeToss) ? 2.5f : 1.4f;
+                const float limitSec = (match_.phase == RallyPhase::ServeToss) ? 4.5f : 1.4f;
                 if (glassBallAirSec_ >= limitSec) {
                     AwardPoint(MatchSide::Player, nullptr, settings, outAudioHaptics);
                 }

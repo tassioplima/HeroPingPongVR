@@ -151,6 +151,8 @@ void ApplyKeyValue(const std::string& key, const std::string& val, GameSettings&
         s.autoHighlightReplay = b;
     } else if (key == "showShotHud" && ParseBoolStrict(val, b)) {
         s.showShotHud = b;
+    } else if (key == "glassDropSpeed" && ParseIntStrict(val, i)) {
+        s.glassDropSpeed = static_cast<uint8_t>(Clamp(i, 0, 2));
     } else if (key == "infiniteHero" && ParseBoolStrict(val, b)) {
         s.infiniteHero = b;
     } else if (key == "oneControllerMode" && ParseBoolStrict(val, b)) {
@@ -348,6 +350,7 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         "slowMoMode=%u\n"
         "autoHighlightReplay=%d\n"
         "showShotHud=%d\n"
+        "glassDropSpeed=%u\n"
         "infiniteHero=%d\n"
         "oneControllerMode=%d\n"
         "dominantHand=%u\n"
@@ -391,6 +394,7 @@ bool SettingsStore::Save(const char* internalDataDir, const GameSettings& settin
         static_cast<unsigned>(s.slowMoMode),
         s.autoHighlightReplay ? 1 : 0,
         s.showShotHud ? 1 : 0,
+        static_cast<unsigned>(s.glassDropSpeed),
         s.infiniteHero ? 1 : 0,
         s.oneControllerMode ? 1 : 0,
         static_cast<unsigned>(s.dominantHand),

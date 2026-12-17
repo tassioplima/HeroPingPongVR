@@ -337,6 +337,7 @@ enum WidgetId : int32_t {
     kPlayBallSpdInc = 111,
     kPlaySlowMode = 112,
     kPlayInfiniteHero = 113,
+    kPlayDropSpeed = 114,
 
     // PERF tab
     kPerfHz = 200,
@@ -1077,6 +1078,7 @@ void VrUi::BuildMenuPanel(
         addStepperRects(kPlayBallSpdDec, kPlayBallSpdInc, kColL, -0.178f, 0.048f);
         addCellRect(kPlaySlowMode, kColR, -0.178f, 0.048f);
         addCellRect(kPlayInfiniteHero, kColL, -0.234f, 0.048f);
+        addCellRect(kPlayDropSpeed, kColR, -0.234f, 0.048f);
     } else if (activeTab_ == 1) {
         addCellRect(kPerfHz, kColL, kRow4[0], kRowH4);
         addCellRect(kPerfRes, kColR, kRow4[0], kRowH4);
@@ -1251,6 +1253,10 @@ void VrUi::BuildMenuPanel(
                 break;
             case kPlayInfiniteHero:
                 inOutSettings.infiniteHero = !inOutSettings.infiniteHero;
+                settingsChanged = true;
+                break;
+            case kPlayDropSpeed:
+                inOutSettings.glassDropSpeed = static_cast<uint8_t>((inOutSettings.glassDropSpeed + 1u) % 3u);
                 settingsChanged = true;
                 break;
             case kPerfShotHud:
@@ -1501,6 +1507,13 @@ void VrUi::BuildMenuPanel(
                   inOutSettings.infiniteHero ? "ULT: INFINITE" : "ULT: NORMAL", 0.020f, hoveredWidgetId_,
                   inOutSettings.infiniteHero ? kColBtnWarn : kColBtnIdle,
                   inOutSettings.infiniteHero ? kColBtnWarnHover : kColBtnHover, kColTextAmber);
+
+        {
+            static const char* kDropLbl[3] = {"DROP: SLOW", "DROP: FLOAT", "DROP: NORMAL"};
+            AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPlayDropSpeed,
+                      kColR, -0.234f, kColW, 0.048f, kDropLbl[std::min<uint32_t>(inOutSettings.glassDropSpeed, 2u)],
+                      0.020f, hoveredWidgetId_, kColBtnIdle, kColBtnHover, kColTextCyan);
+        }
     } else if (activeTab_ == 1) {
         std::snprintf(lbl, sizeof(lbl), "HZ: %.0f", static_cast<double>(inOutSettings.refreshRateHz));
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPerfHz,

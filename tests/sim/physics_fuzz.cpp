@@ -454,16 +454,30 @@ void BreakGlassFeederChecks() {
     std::printf("[glass] 20 s unattended: drops=%d first=%.2f s longest fall=%.2f s targets=%d\n",
                 drops, firstDrop, longestServeToss, active);
     CHECK(firstDrop >= 0.0f && firstDrop < 1.2f, "BreakGlass: first ball took %.2f s", firstDrop);
-    CHECK(drops >= 18, "BreakGlass: only %d balls in 20 s (feed too slow)", drops);
+    // Queda SLOW (padrao): bola flutua ~1 s, mas ainda chega uma nova a cada ~1.5 s no maximo
+    CHECK(drops >= 12, "BreakGlass: only %d balls in 20 s (feed too slow)", drops);
+    CHECK(longestServeToss > 0.6f, "BreakGlass: SLOW drop fell too fast (%.2f s)", longestServeToss);
     CHECK(longestServeToss < 2.6f, "BreakGlass: ball hung %.2f s", longestServeToss);
     CHECK(active >= 6, "BreakGlass: wave has %d targets", active);
 
-    // X trava o ponto de queda na mao livre
-    in.hands[0].gripPos = xf.TableToStage({-0.20f, 1.30f, 0.90f});
+    // SEGURAR X: bola vai para a mao, acompanha a mao; SOLTAR trava o ponto de queda ali
+    in.hands[0].gripPos = xf.TableToStage({-0.40f, 1.10f, 1.20f});
     in.hands[0].primaryBtnJustPressed = true;
+    in.hands[0].primaryBtnDown = true;
     g.Update(in, s, false, scene, m, out);
     in.hands[0].primaryBtnJustPressed = false;
-    CHECK(scene.glassDropAnchor.w > 0.5f, "BreakGlass: X did not lock the drop point");
+    for (int f = 0; f < 60; ++f) { // carrega a bola ate outro lugar
+        const float t = static_cast<float>(f) / 59.0f;
+        in.hands[0].gripPos = xf.TableToStage({-0.40f + 0.20f * t, 1.10f + 0.20f * t, 1.20f - 0.30f * t});
+        g.Update(in, s, false, scene, m, out);
+    }
+    const Vec3 handNow = in.hands[0].gripPos + Vec3{0.0f, 0.06f, 0.0f};
+    CHECK(Length(scene.ballStage.pos - handNow) < 0.03f, "BreakGlass: held ball does not follow the hand");
+    in.hands[0].primaryBtnDown = false;
+    g.Update(in, s, false, scene, m, out);
+    CHECK(scene.glassDropAnchor.w > 0.5f, "BreakGlass: releasing X did not lock the drop point");
+    CHECK(Length(Vec3{scene.glassDropAnchor.x, scene.glassDropAnchor.y, scene.glassDropAnchor.z} - handNow) < 0.03f,
+          "BreakGlass: drop point is not where the ball was released");
     bool sawNearAnchor = false;
     for (int f = 0; f < 180 && !sawNearAnchor; ++f) {
         g.Update(in, s, false, scene, m, out);

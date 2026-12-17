@@ -1408,6 +1408,7 @@ bool XrEngine::BeginFrame(FrameInput& outInput, FrameRenderTarget& outTarget,
 
                 const bool primDown = getBoolAction(impl_->primaryBtnAction, subPath);
                 hand.primaryBtnJustPressed = primDown && !impl_->prevPrimaryDown[h];
+                hand.primaryBtnDown = primDown;
                 impl_->prevPrimaryDown[h] = primDown;
 
                 const bool secDown = getBoolAction(impl_->secondaryBtnAction, subPath);
