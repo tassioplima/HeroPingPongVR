@@ -3,6 +3,7 @@
 #include "CoreTypes.h"
 #include "GameLogic.h"
 #include "Haptics.h"
+#include "MatchEventLog.h"
 #include "Physics.h"
 #include "Settings.h"
 #include "VrUi.h"
@@ -330,6 +331,40 @@ void TestPhysics(TestContext& ctx) {
         }
         EXPECT_TRUE(ctx, hitNet);
         EXPECT_TRUE(ctx, Length(b.vel) < 4.0f);
+
+        // Bola de FOGO do Hero Time: fura a rede (NetPierce), sem NetHit, e segue rapido para o oponente
+        phys.ResetBall(b, {0.0f, kDefaultTableHeight + 0.07f, 0.30f}, {0.0f, 0.0f, -10.0f}, {});
+        b.onFire = true;
+        b.fireIntensity = 1.0f;
+        b.pierceNet = true;
+        bool pierced = false;
+        bool bouncedOffNet = false;
+        for (int f = 0; f < 6; ++f) {
+            const PhysicsStepResult r = phys.StepFrame(
+                b, idlePaddlePlayer, idlePaddlePlayer, idlePaddleAi, idlePaddleAi, 1.0f / 90.0f, def);
+            for (uint32_t i = 0; i < r.eventCount; ++i) {
+                if (r.events[i].type == PhysicsEventType::NetPierce) pierced = true;
+                if (r.events[i].type == PhysicsEventType::NetHit) bouncedOffNet = true;
+            }
+        }
+        EXPECT_TRUE(ctx, pierced);
+        EXPECT_FALSE(ctx, bouncedOffNet);
+        EXPECT_TRUE(ctx, b.pos.z < -0.15f && b.vel.z < -8.0f);
+        // Sem a flag (bola so em chamas, sem Hero Time ativo) a rede segura normalmente
+        phys.ResetBall(b, {0.0f, kDefaultTableHeight + 0.07f, 0.30f}, {0.0f, 0.0f, -10.0f}, {});
+        b.onFire = true;
+        b.fireIntensity = 1.0f;
+        b.pierceNet = false;
+        bool piercedNoFlag = false;
+        for (int f = 0; f < 6; ++f) {
+            const PhysicsStepResult r = phys.StepFrame(
+                b, idlePaddlePlayer, idlePaddlePlayer, idlePaddleAi, idlePaddleAi, 1.0f / 90.0f, def);
+            for (uint32_t i = 0; i < r.eventCount; ++i) {
+                if (r.events[i].type == PhysicsEventType::NetPierce) piercedNoFlag = true;
+            }
+        }
+        EXPECT_FALSE(ctx, piercedNoFlag);
+        EXPECT_TRUE(ctx, b.pos.z > -0.05f);
 
         // Colisao com o chao
         phys.ResetBall(b, {0.0f, 0.045f, 2.0f}, {0.0f, -5.0f, 0.0f}, {});
@@ -1141,7 +1176,7 @@ void TestGameLogic(TestContext& ctx) {
         EXPECT_TRUE(ctx, match.playerScore == 0 && match.aiScore == 0);
     }
 
-    // 3.5 EndlessRally nunca altera placar mesmo apos erro/chao
+    // 3.5 EndlessRally: placar livre (sem sets); toss que cai sem saque nao vale ponto
     {
         GameSettings s{};
         s.gameMode = GameMode::EndlessRally;
@@ -1163,7 +1198,7 @@ void TestGameLogic(TestContext& ctx) {
             PlaceRightPaddle(idle, {2.5f, 1.2f, 2.5f}, {});
             gl.Update(idle, s, false, scene, match, out);
         }
-        EXPECT_TRUE(ctx, match.playerScore == 0 && match.aiScore == 0);
+        EXPECT_TRUE(ctx, match.playerScore == 0 && match.aiScore == 0); // toss que cai sem saque nao e ponto
         EXPECT_TRUE(ctx, match.playerSets == 0 && match.aiSets == 0);
         EXPECT_TRUE(ctx, match.phase == RallyPhase::WaitingForServe);
     }
@@ -1212,6 +1247,49 @@ void TestGameLogic(TestContext& ctx) {
 // ============================================================================
 // 4. Testes de SettingsStore (Sanitize NaN/Inf/Ranges/Enums + Save/Load Atomico)
 // ============================================================================
+void TestMatchEventLog(TestContext& ctx) {
+    ctx.currentSuite = "MatchEventLog";
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "hpp_eventlog_test";
+    fs::create_directories(dir);
+    MatchEventLog log;
+    EXPECT_FALSE(ctx, log.Open(nullptr, 0, 0, "x", "v"));
+    EXPECT_TRUE(ctx, log.Open(dir.string().c_str(), 1000, 3600, "20261217-120000", "hpp"));
+    MatchState m{};
+    m.mode = GameMode::EndlessRally;
+    log.Observe(m, false, 1000);           // estado inicial
+    log.Observe(m, false, 1011);           // nada mudou: nada gravado
+    m.myShotSerial = 1;
+    m.myLastShotKmh = 98.4f;
+    m.myLastShotRpm = 2400.0f;
+    m.myLastSpinClass = SpinClass::Topspin;
+    std::snprintf(m.statusBanner, sizeof(m.statusBanner), "SAY \"HI\"");
+    log.Observe(m, false, 1500);
+    m.playerScore = 1;
+    log.Observe(m, true, 2000);
+    const std::string path = log.Path();
+    log.Close();
+    std::FILE* f = std::fopen(path.c_str(), "r");
+    EXPECT_TRUE(ctx, f != nullptr);
+    std::string all;
+    if (f) {
+        char buf[512];
+        while (std::fgets(buf, sizeof(buf), f)) all += buf;
+        std::fclose(f);
+    }
+    size_t lines = 0;
+    for (char c : all) lines += (c == '\n') ? 1u : 0u;
+    // session + state inicial + shot + banner + state(placar) + pause
+    EXPECT_TRUE(ctx, lines == 6u);
+    EXPECT_TRUE(ctx, all.find("\"ev\":\"session\",\"tz\":3600") != std::string::npos);
+    EXPECT_TRUE(ctx, all.find("\"ev\":\"shot\",\"kmh\":98.4,\"rpm\":2400,\"spin\":\"TOPSPIN\"") != std::string::npos);
+    EXPECT_TRUE(ctx, all.find("\"text\":\"SAY \\\"HI\\\"\"") != std::string::npos); // aspas escapadas
+    EXPECT_TRUE(ctx, all.find("\"mode\":\"RALLY\",\"ps\":1,\"as\":0") != std::string::npos);
+    EXPECT_TRUE(ctx, all.find("\"ev\":\"pause\",\"on\":1") != std::string::npos);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 void TestSettingsStore(TestContext& ctx) {
     ctx.currentSuite = "SettingsStore";
     const float nanVal = std::numeric_limits<float>::quiet_NaN();
@@ -1648,6 +1726,318 @@ void TestHaptics(TestContext& ctx) {
     checkPulse(Haptics::BuildServeTossPulse(Hand::Left), Hand::Left);
 }
 
+// ============================================================================
+// 7. QA Ops: Settings (campos novos v1.9.x, parsing tolerante, idempotencia)
+// ============================================================================
+bool WriteTextFile(const std::filesystem::path& p, const std::string& content) {
+    FILE* f = std::fopen(p.string().c_str(), "wb");
+    if (f == nullptr) return false;
+    const size_t n = std::fwrite(content.data(), 1, content.size(), f);
+    return (std::fclose(f) == 0) && n == content.size();
+}
+
+void TestSettingsStoreExtended(TestContext& ctx) {
+    ctx.currentSuite = "SettingsStore_Ext";
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+    const float infVal = std::numeric_limits<float>::infinity();
+    const GameSettings def{};
+
+    // 7.1 Sanitize dos campos adicionados apos v1.0 (replay, dual paddle, recordes, musica)
+    {
+        GameSettings raw{};
+        raw.resolutionScale = 0.1f;
+        raw.ballSpeedScale = 5.0f;
+        raw.slowMoMode = 7;
+        raw.gripYawOffsetDeg = 90.0f;
+        raw.gripRollOffsetDeg = -infVal;
+        raw.musicVolume = -1.0f;
+        raw.botReturnStyle = static_cast<BotReturnStyle>(9);
+        raw.bestTopSpeedKmh = 1000.0f;
+        raw.bestRallyEver = 60000;
+        raw.bestTargetWave = 5000;
+
+        const GameSettings san = SettingsStore::Sanitize(raw);
+        EXPECT_NEAR(ctx, san.resolutionScale, 0.8f, 1e-5f);
+        EXPECT_NEAR(ctx, san.ballSpeedScale, 1.2f, 1e-5f);
+        EXPECT_TRUE(ctx, san.slowMoMode == 2);
+        EXPECT_NEAR(ctx, san.gripYawOffsetDeg, 45.0f, 1e-5f);
+        EXPECT_NEAR(ctx, san.gripRollOffsetDeg, def.gripRollOffsetDeg, 1e-5f);
+        EXPECT_NEAR(ctx, san.musicVolume, 0.0f, 1e-5f);
+        EXPECT_TRUE(ctx, san.botReturnStyle == def.botReturnStyle);
+        EXPECT_NEAR(ctx, san.bestTopSpeedKmh, 350.0f, 1e-3f);
+        EXPECT_TRUE(ctx, san.bestRallyEver == 9999);
+        EXPECT_TRUE(ctx, san.bestTargetWave == 999);
+
+        GameSettings raw2{};
+        raw2.bestTopSpeedKmh = nanVal;
+        raw2.ballSpeedScale = 0.1f;
+        const GameSettings san2 = SettingsStore::Sanitize(raw2);
+        EXPECT_NEAR(ctx, san2.ballSpeedScale, 0.5f, 1e-5f);
+        EXPECT_NEAR(ctx, san2.bestTopSpeedKmh, 0.0f, 1e-5f);
+
+        GameSettings raw3{};
+        raw3.ballSpeedScale = nanVal;
+        const GameSettings san3 = SettingsStore::Sanitize(raw3);
+        EXPECT_NEAR(ctx, san3.ballSpeedScale, def.ballSpeedScale, 1e-5f);
+
+        // Defaults ja sao validos: Sanitize(default) nao altera nada relevante
+        const GameSettings sd = SettingsStore::Sanitize(def);
+        EXPECT_NEAR(ctx, sd.refreshRateHz, def.refreshRateHz, 1e-6f);
+        EXPECT_NEAR(ctx, sd.ballSpeedScale, def.ballSpeedScale, 1e-6f);
+        EXPECT_TRUE(ctx, sd.msaaSamples == def.msaaSamples);
+        EXPECT_TRUE(ctx, sd.slowMoMode == def.slowMoMode);
+        EXPECT_TRUE(ctx, sd.setsToWin == def.setsToWin);
+        EXPECT_TRUE(ctx, sd.gameMode == def.gameMode);
+    }
+
+    // 7.2 Idempotencia: Sanitize(Sanitize(x)) == Sanitize(x)
+    {
+        GameSettings raw{};
+        raw.refreshRateHz = 101.0f;
+        raw.resolutionScale = 9.0f;
+        raw.msaaSamples = 3;
+        raw.tableHeight = 0.1f;
+        raw.ballSpeedScale = -3.0f;
+        raw.slowMoMode = 200;
+        raw.machineIntervalSec = infVal;
+        raw.setsToWin = 250;
+        const GameSettings a = SettingsStore::Sanitize(raw);
+        const GameSettings b = SettingsStore::Sanitize(a);
+        EXPECT_NEAR(ctx, a.refreshRateHz, b.refreshRateHz, 0.0f);
+        EXPECT_NEAR(ctx, a.resolutionScale, b.resolutionScale, 0.0f);
+        EXPECT_TRUE(ctx, a.msaaSamples == b.msaaSamples);
+        EXPECT_TRUE(ctx, a.msaaSamples == 4);
+        EXPECT_NEAR(ctx, a.tableHeight, b.tableHeight, 0.0f);
+        EXPECT_NEAR(ctx, a.ballSpeedScale, b.ballSpeedScale, 0.0f);
+        EXPECT_TRUE(ctx, a.slowMoMode == b.slowMoMode);
+        EXPECT_NEAR(ctx, a.machineIntervalSec, b.machineIntervalSec, 0.0f);
+        EXPECT_TRUE(ctx, a.setsToWin == b.setsToWin);
+    }
+
+    TempDirGuard tmp("hpp_qa_settings_ext_test");
+    const std::string dir = tmp.Str();
+    const std::filesystem::path cfg = tmp.Path() / "hero_ping_pong_v1.cfg";
+
+    // 7.3 Roundtrip dos campos novos (replay, dual paddle, hand tracking, recordes)
+    {
+        GameSettings in{};
+        in.ballSpeedScale = 0.75f;
+        in.slowMoMode = 2;
+        in.autoHighlightReplay = false;
+        in.showShotHud = false;
+        in.infiniteHero = true;
+        in.dualPaddleMode = true;
+        in.handTrackingEnabled = false;
+        in.gripYawOffsetDeg = -12.5f;
+        in.gripRollOffsetDeg = 30.0f;
+        in.musicVolume = 0.2f;
+        in.musicEnabled = false;
+        in.botReturnStyle = BotReturnStyle::Mixed;
+        in.gameMode = GameMode::SuperhotTime;
+        in.opponent = OpponentId::Kong;
+        in.bestTopSpeedKmh = 123.45f;
+        in.bestRallyEver = 321;
+        in.bestTargetWave = 17;
+
+        EXPECT_TRUE(ctx, SettingsStore::Save(dir.c_str(), in));
+        GameSettings out{};
+        EXPECT_TRUE(ctx, SettingsStore::Load(dir.c_str(), out));
+        EXPECT_NEAR(ctx, out.ballSpeedScale, 0.75f, 1e-2f);
+        EXPECT_TRUE(ctx, out.slowMoMode == 2);
+        EXPECT_FALSE(ctx, out.autoHighlightReplay);
+        EXPECT_FALSE(ctx, out.showShotHud);
+        EXPECT_TRUE(ctx, out.infiniteHero);
+        EXPECT_TRUE(ctx, out.dualPaddleMode);
+        EXPECT_FALSE(ctx, out.handTrackingEnabled);
+        EXPECT_NEAR(ctx, out.gripYawOffsetDeg, -12.5f, 1e-2f);
+        EXPECT_NEAR(ctx, out.gripRollOffsetDeg, 30.0f, 1e-2f);
+        EXPECT_NEAR(ctx, out.musicVolume, 0.2f, 1e-3f);
+        EXPECT_FALSE(ctx, out.musicEnabled);
+        EXPECT_TRUE(ctx, out.botReturnStyle == BotReturnStyle::Mixed);
+        EXPECT_TRUE(ctx, out.gameMode == GameMode::SuperhotTime);
+        EXPECT_TRUE(ctx, out.opponent == OpponentId::Kong);
+        EXPECT_NEAR(ctx, out.bestTopSpeedKmh, 123.45f, 1e-2f);
+        EXPECT_TRUE(ctx, out.bestRallyEver == 321);
+        EXPECT_TRUE(ctx, out.bestTargetWave == 17);
+
+        // Segundo Save sobrescreve o primeiro (rename atomico sobre arquivo existente)
+        GameSettings in2 = in;
+        in2.bestRallyEver = 400;
+        in2.opponent = OpponentId::Peco;
+        EXPECT_TRUE(ctx, SettingsStore::Save(dir.c_str(), in2));
+        GameSettings out2{};
+        EXPECT_TRUE(ctx, SettingsStore::Load(dir.c_str(), out2));
+        EXPECT_TRUE(ctx, out2.bestRallyEver == 400);
+        EXPECT_TRUE(ctx, out2.opponent == OpponentId::Peco);
+
+        // Save sanitiza antes de gravar: NaN nunca chega ao disco
+        GameSettings bad = in;
+        bad.masterVolume = nanVal;
+        bad.tableHeight = infVal;
+        EXPECT_TRUE(ctx, SettingsStore::Save(dir.c_str(), bad));
+        GameSettings out3{};
+        EXPECT_TRUE(ctx, SettingsStore::Load(dir.c_str(), out3));
+        EXPECT_NEAR(ctx, out3.masterVolume, def.masterVolume, 1e-3f);
+        EXPECT_NEAR(ctx, out3.tableHeight, def.tableHeight, 1e-3f);
+    }
+
+    // 7.4 Parsing estrito/tolerante: espacos, CRLF, sufixos invalidos, bools nao canonicos
+    {
+        const std::string content =
+            "  masterVolume  =  0.5  \r\n"
+            "sfxVolume=0.5abc\r\n"
+            "muteAudio=yes\n"
+            "musicEnabled=FALSE\n"
+            "hapticsEnabled=true\n"
+            "msaaSamples=3\n"
+            "unknownKey=1\n"
+            "bestRallyEver=99999999\n"
+            "; comentario estilo ini\n"
+            "opponent=3\r\n"
+            "setsToWin=2\n";
+        EXPECT_TRUE(ctx, WriteTextFile(cfg, content));
+        GameSettings out{};
+        EXPECT_TRUE(ctx, SettingsStore::Load(dir.c_str(), out));
+        EXPECT_NEAR(ctx, out.masterVolume, 0.5f, 1e-4f);
+        EXPECT_NEAR(ctx, out.sfxVolume, def.sfxVolume, 1e-5f);  // "0.5abc" rejeitado
+        EXPECT_FALSE(ctx, out.muteAudio);                        // "yes" rejeitado -> default
+        EXPECT_FALSE(ctx, out.musicEnabled);
+        EXPECT_TRUE(ctx, out.hapticsEnabled);
+        EXPECT_TRUE(ctx, out.msaaSamples == 4);                  // 3 nao e valido -> snap 4
+        EXPECT_TRUE(ctx, out.bestRallyEver == def.bestRallyEver); // fora de +/-1e6 rejeitado
+        EXPECT_TRUE(ctx, out.opponent == OpponentId::Kong);
+        EXPECT_TRUE(ctx, out.setsToWin == 2);
+    }
+
+    // 7.5 Arquivo vazio -> Load ok com defaults; falha de Load reseta saida para defaults
+    {
+        EXPECT_TRUE(ctx, WriteTextFile(cfg, ""));
+        GameSettings out{};
+        out.masterVolume = 0.01f;
+        out.opponent = OpponentId::Dragon;
+        EXPECT_TRUE(ctx, SettingsStore::Load(dir.c_str(), out));
+        EXPECT_NEAR(ctx, out.masterVolume, def.masterVolume, 1e-5f);
+        EXPECT_TRUE(ctx, out.opponent == def.opponent);
+
+        GameSettings fail{};
+        fail.masterVolume = nanVal;
+        fail.setsToWin = 200;
+        EXPECT_FALSE(ctx, SettingsStore::Load((dir + "/nao_existe_ops").c_str(), fail));
+        EXPECT_NEAR(ctx, fail.masterVolume, def.masterVolume, 1e-5f);
+        EXPECT_TRUE(ctx, fail.setsToWin == def.setsToWin);
+    }
+
+    // 7.6 Arquivo binario/lixo sem '\n' maior que o buffer: nao trava, retorna defaults sanitizados
+    {
+        std::string garbage(9000, '\x7f');
+        EXPECT_TRUE(ctx, WriteTextFile(cfg, garbage));
+        GameSettings out{};
+        EXPECT_TRUE(ctx, SettingsStore::Load(dir.c_str(), out));
+        EXPECT_NEAR(ctx, out.refreshRateHz, def.refreshRateHz, 1e-5f);
+        EXPECT_TRUE(ctx, out.gameMode == def.gameMode);
+    }
+}
+
+// ============================================================================
+// 8. QA Ops: VrUi hit-test edge cases (fora do painel, maos sem tracking, menu fechado)
+// ============================================================================
+void TestVrUiEdgeCases(TestContext& ctx) {
+    ctx.currentSuite = "VrUi_Edge";
+
+    XrCapabilities caps{};
+    caps.supportedRefreshRates = {72.0f, 80.0f, 90.0f, 120.0f};
+    caps.supportedRefreshRateCount = 4;
+    caps.maxGlSamples = 4;
+    TableTransform tbl{};
+    MatchState match{};
+    TelemetrySnapshot tel{};
+
+    auto noStateActions = [](const UiActions& a) {
+        return !a.swapchainRecreateRequested && !a.refreshRateChanged && !a.foveationChanged &&
+               !a.perfLevelChanged && !a.colorSpaceChanged && !a.settingsDirtyToSave &&
+               !a.resetMatchRequested && !a.recenterTableRequested && !a.modeOrOpponentChanged &&
+               !a.replayRequested && !a.emitClickFeedback;
+    };
+
+    // 8.1 Laser fora do painel com gatilho: nenhuma acao, settings intactos
+    {
+        VrUi ui;
+        ui.Initialize();
+        GameSettings settings{};
+        UiRenderList list{};
+        UiActions actions{};
+        FrameInput in = MakeIdleFrameInput();
+        AimRightLaserAtPanelLocal(in, 3.0f, 0.0f, true);
+        ui.UpdateAndBuild(in, caps, tbl, match, tel, settings, list, actions);
+        ValidateUiRenderList(ctx, list);
+        EXPECT_TRUE(ctx, noStateActions(actions));
+        EXPECT_FALSE(ctx, actions.emitHoverFeedback);
+        EXPECT_TRUE(ctx, settings.opponent == OpponentId::Smile);
+        EXPECT_TRUE(ctx, ui.IsMenuOpen());
+    }
+
+    // 8.2 Ambas as maos sem tracking, mesmo com gatilho: nenhum clique
+    {
+        VrUi ui;
+        ui.Initialize();
+        GameSettings settings{};
+        UiRenderList list{};
+        UiActions actions{};
+        FrameInput in = MakeIdleFrameInput();
+        AimRightLaserAtPanelLocal(in, 0.245f, 0.128f, true); // mira em OPPONENT...
+        in.hands[0].tracked = false;
+        in.hands[1].tracked = false;                         // ...mas sem tracking
+        ui.UpdateAndBuild(in, caps, tbl, match, tel, settings, list, actions);
+        ValidateUiRenderList(ctx, list);
+        EXPECT_TRUE(ctx, noStateActions(actions));
+        EXPECT_TRUE(ctx, settings.opponent == OpponentId::Smile);
+    }
+
+    // 8.3 Menu fechado: clique na posicao de OPPONENT nao altera settings
+    {
+        VrUi ui;
+        ui.Initialize();
+        ui.SetMenuOpen(false);
+        EXPECT_FALSE(ctx, ui.IsMenuOpen());
+        GameSettings settings{};
+        UiRenderList list{};
+        UiActions actions{};
+        FrameInput in = MakeIdleFrameInput();
+        AimRightLaserAtPanelLocal(in, 0.245f, 0.128f, true);
+        ui.UpdateAndBuild(in, caps, tbl, match, tel, settings, list, actions);
+        ValidateUiRenderList(ctx, list); // placar + HUD continuam visiveis
+        EXPECT_TRUE(ctx, noStateActions(actions));
+        EXPECT_FALSE(ctx, actions.emitHoverFeedback);
+        EXPECT_TRUE(ctx, settings.opponent == OpponentId::Smile);
+
+        // Toggle duplo (fechar/abrir) volta ao estado aberto
+        FrameInput toggle = MakeIdleFrameInput();
+        toggle.hands[0].menuJustPressed = true;
+        ui.UpdateAndBuild(toggle, caps, tbl, match, tel, settings, list, actions);
+        EXPECT_TRUE(ctx, ui.IsMenuOpen());
+        ui.UpdateAndBuild(toggle, caps, tbl, match, tel, settings, list, actions);
+        EXPECT_FALSE(ctx, ui.IsMenuOpen());
+    }
+
+    // 8.4 Hover sem gatilho nunca altera settings (apenas feedback de hover)
+    {
+        VrUi ui;
+        ui.Initialize();
+        GameSettings settings{};
+        UiRenderList list{};
+        UiActions actions{};
+        FrameInput in = MakeIdleFrameInput();
+        for (int i = 0; i < 5; ++i) {
+            AimRightLaserAtPanelLocal(in, 0.245f, 0.128f, false);
+            ui.UpdateAndBuild(in, caps, tbl, match, tel, settings, list, actions);
+            EXPECT_TRUE(ctx, noStateActions(actions));
+            // Hover feedback somente no primeiro frame em que o widget passa a ser apontado
+            EXPECT_TRUE(ctx, actions.emitHoverFeedback == (i == 0));
+        }
+        EXPECT_TRUE(ctx, settings.opponent == OpponentId::Smile);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1657,8 +2047,11 @@ int main() {
     TestAiOpponent(ctx);
     TestGameLogic(ctx);
     TestSettingsStore(ctx);
+    TestMatchEventLog(ctx);
     TestBitmapFontAndVrUi(ctx);
     TestHaptics(ctx);
+    TestSettingsStoreExtended(ctx);
+    TestVrUiEdgeCases(ctx);
 
     std::printf("============================================================\n");
     std::printf("HeroPingPongVR C++17 Core QA Suite: %d passed, %d failed\n",

@@ -1,47 +1,59 @@
 <#
 .SYNOPSIS
-    Deploys Hero Ping Pong VR debug APK to Meta Quest 2 via ADB.
+    Installs the Hero Ping Pong VR APK on a Meta Quest via adb and launches it.
+.PARAMETER Serial
+    adb serial of the target headset. Required when more than one device is attached
+    (or set $env:ANDROID_SERIAL). Never hardcode serials/IPs in this script.
+.PARAMETER Variant
+    Debug (default) or Release (must be signed: app-release.apk).
+.PARAMETER NoLaunch
+    Install only, do not start the activity.
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts\deploy_quest2.ps1 -Serial <serial>
 #>
+[CmdletBinding()]
+param(
+    [string]$Serial,
+    [ValidateSet("Debug", "Release")]
+    [string]$Variant = "Debug",
+    [switch]$NoLaunch
+)
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "_common.ps1")
 
-$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
-$adb = "$env:ANDROID_HOME\platform-tools\adb.exe"
+Write-Host "=== Hero Ping Pong VR: Deploy to Quest ===" -ForegroundColor Cyan
 
-if (-not (Test-Path $adb)) {
-    Write-Host "Error: adb.exe not found at $adb" -ForegroundColor Red
+try {
+    $adb = Resolve-Adb
+    $device = Select-AdbDevice -Adb $adb -Serial $Serial
+} catch {
+    Write-Host "Error: $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
+}
+Write-Host "Target device: $device"
+
+$apkName = if ($Variant -eq "Debug") { "app-debug.apk" } else { "app-release.apk" }
+$apkPath = Join-Path $RepoRoot ("app\build\outputs\apk\{0}\{1}" -f $Variant.ToLowerInvariant(), $apkName)
+if (-not (Test-Path -LiteralPath $apkPath)) {
+    Write-Host "Error: APK not found at $apkPath. Run scripts\build_apk.ps1 -Variant $Variant first (Release must be signed)." -ForegroundColor Red
     exit 1
 }
 
-Write-Host "=== Hero Ping Pong VR: Deploy to Quest 2 ===" -ForegroundColor Cyan
-
-# Check connected devices
-$devicesOutput = & $adb devices
-Write-Host $devicesOutput
-
-$deviceLines = $devicesOutput -split "`r?`n" | Where-Object { $_ -match "\bdevice\b" }
-if (-not $deviceLines) {
-    Write-Host "Error: No authorized Android/Quest 2 device detected via ADB. Please connect your Quest 2 and ensure USB debugging is authorized." -ForegroundColor Red
-    exit 1
-}
-
-$apkPath = "app\build\outputs\apk\debug\app-debug.apk"
-if (-not (Test-Path $apkPath)) {
-    Write-Host "Error: APK not found at $apkPath. Please run scripts\build_apk.ps1 first." -ForegroundColor Red
-    exit 1
-}
-
-Write-Host "Installing APK ($apkPath)..." -ForegroundColor Yellow
-& $adb install -r $apkPath
-
-if ($LASTEXITCODE -eq 0) {
-    Write-Host "Installation successful!" -ForegroundColor Green
-    
-    # Start NativeActivity using applicationId from app/build.gradle.kts
-    $pkgName = "com.heropingpong.vr"
-    Write-Host "Starting application $pkgName..." -ForegroundColor Yellow
-    & $adb shell am start -n "$pkgName/android.app.NativeActivity"
-} else {
-    Write-Host "Installation failed." -ForegroundColor Red
+Write-Host "Installing $apkPath ..." -ForegroundColor Yellow
+& $adb -s $device install -r "$apkPath"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Installation failed (adb exit code $LASTEXITCODE)." -ForegroundColor Red
     exit $LASTEXITCODE
 }
+Write-Host "Installation successful!" -ForegroundColor Green
+
+if ($NoLaunch) { exit 0 }
+
+Write-Host "Starting $PackageName ..." -ForegroundColor Yellow
+& $adb -s $device shell am start -n "$PackageName/$LaunchActivity"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Launch failed (adb exit code $LASTEXITCODE)." -ForegroundColor Red
+    exit $LASTEXITCODE
+}
+exit 0

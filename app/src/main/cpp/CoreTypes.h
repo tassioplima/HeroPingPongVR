@@ -40,7 +40,7 @@ inline constexpr float kPaddleHalfThickness = 0.007f;
 inline constexpr uint32_t kMaxTrailPoints = 24;
 inline constexpr uint32_t kMaxPreviewPoints = 20;
 inline constexpr uint32_t kMaxImpactSparks = 8;
-inline constexpr uint32_t kMaxBreakableTargets = 10;
+inline constexpr uint32_t kMaxBreakableTargets = 16; // <= 16 (mascara de 16 bits no snapshot do rewind)
 inline constexpr uint32_t kMaxShatterShards = 48;
 inline constexpr uint32_t kMaxFrameEvents = 16;
 inline constexpr uint32_t kMaxAudioTriggers = 32;
@@ -317,7 +317,19 @@ enum class TargetKind : uint8_t {
     Bottle = 0,
     Vase = 1,
     GlassPane = 2,
-    Bullseye = 3
+    Bullseye = 3,
+    Can = 4,        // Lata de refrigerante (empilhavel em piramide)
+    Balloon = 5,    // Balao de festa flutuando alto (estoura)
+    WineGlass = 6,  // Taca de cristal
+    LightBulb = 7,  // Lampada pendurada balancando no fio
+    Watermelon = 8  // Melancia (explode em pedacos vermelhos)
+};
+
+enum class TargetMotion : uint8_t {
+    Static = 0,
+    SlideX = 1,    // desliza de um lado para o outro
+    FloatY = 2,    // flutua (balao): sobe/desce + deriva lateral
+    Pendulum = 3   // balanca pendurado num fio (lampada)
 };
 
 enum class BotReturnStyle : uint8_t {
@@ -389,7 +401,11 @@ enum class AudioCueType : uint8_t {
     MatchVictory = 11,
     GlassShatter = 12,
     HeroSparkFire = 13,
-    SpinWhir = 14
+    SpinWhir = 14,
+    Rewind = 15,       // Poder REWIND -3s: "fita rebobinando" (sweep descendente com flutter)
+    BalloonPop = 16,   // estouro de balao (BREAK GLASS)
+    MetalClank = 17,   // lata amassando/voando
+    MelonSplat = 18    // melancia explodindo
 };
 
 // ============================================================================
@@ -444,6 +460,8 @@ struct GameSettings {
     float ballSpeedScale = 1.0f;             // [0.50, 1.20] velocidade global da bola
     uint8_t slowMoMode = 1;                  // 0=4s, 1=12s (LONG), 2=INFINITE
     bool autoHighlightReplay = true;         // Auto-replay 3D slow-mo em rallies epicos/smashes
+    bool showShotHud = true;
+    bool infiniteHero = false;               // ULT infinita: Hero Time sempre 100%, gatilho direito liga/desliga                 // Painel km/h + RPM preso na visao (OFF = gravacao limpa p/ overlay no PC)
     bool oneControllerMode = false;
 
     // Raquete & Ergonomia
@@ -577,6 +595,8 @@ struct BallState {
     bool heldForServe = false;
     bool onFire = false;
     float fireIntensity = 0.0f;
+    // Hero Time + bola em chamas (minha raquetada): atravessa a rede abrindo um buraco queimado
+    bool pierceNet = false;
 };
 
 enum class PhysicsEventType : uint8_t {
@@ -586,7 +606,8 @@ enum class PhysicsEventType : uint8_t {
     TableBouncePlayer = 3,
     TableBounceAi = 4,
     NetHit = 5,
-    FloorHit = 6
+    FloorHit = 6,
+    NetPierce = 7   // bola de fogo (Hero Time) furou a rede e seguiu direto
 };
 
 struct PhysicsEvent {
@@ -615,6 +636,17 @@ struct BreakableTarget {
     TargetKind kind = TargetKind::Bottle;
     bool active = false;
     float bobPhase = 0.0f;
+    // Movimento/estrutura (BREAK GLASS com niveis)
+    Vec3 basePos{};                    // posicao de repouso (coordenadas da mesa)
+    TargetMotion motion = TargetMotion::Static;
+    float motionAmp = 0.0f;            // metros (SlideX/FloatY) ou radianos (Pendulum)
+    float motionRate = 1.0f;           // rad/s da fase
+    float tiltRad = 0.0f;              // inclinacao visual em torno do eixo Z da mesa
+    float cordLen = 0.0f;              // > 0: desenha fio (lampada: para cima, balao: para baixo)
+    int8_t supportA = -1;              // alvos que sustentam este (piramide de latas)
+    int8_t supportB = -1;
+    bool falling = false;              // perdeu o apoio: cai e quebra ao bater na mesa
+    float fallVel = 0.0f;
 };
 
 struct ShatterShard {
@@ -656,6 +688,16 @@ struct MatchState {
     float lastShotKmh = 0.0f;
     float lastShotRpm = 0.0f;
     SpinClass lastSpinClass = SpinClass::Flat;
+    // HUD do jogador (so as MINHAS raquetadas) + recordes da sessao (ate fechar o jogo; exibidos no pause)
+    float myLastShotKmh = 0.0f;
+    float myLastShotRpm = 0.0f;
+    SpinClass myLastSpinClass = SpinClass::Flat;
+    bool myLastShotWasServe = false;
+    uint32_t myShotSerial = 0;          // incrementa a cada raquetada minha (flash do HUD)
+    float sessionTopShotKmh = 0.0f;
+    float sessionTopRpm = 0.0f;
+    float sessionTopServeKmh = 0.0f;
+    uint32_t sessionShots = 0;
     float slowMoCharge = 1.0f;        // [0..1] carga do Time Slow (gatilho esquerdo)
     bool slowMoActive = false;
     float heroCharge = 0.0f;          // [0..1] carga do Hero Time (gatilho direito)
@@ -665,6 +707,10 @@ struct MatchState {
     bool replayAvailable = false;
     uint32_t currentTargetWave = 1;
     char statusBanner[64] = "READY TO SERVE";
+    // REWIND (duplo toque no gatilho do Time Slow): 1.0 no instante do rewind, decai a 0 em ~0.6 s
+    float rewindFxTimer = 0.0f;
+    // Contador monotono de rewinds disparados (one-shot para audio/VFX: compare com o valor anterior)
+    uint32_t rewindEventCount = 0;
 };
 
 struct TelemetrySnapshot {
@@ -707,6 +753,15 @@ struct SceneRenderState {
 
     std::array<Vec3, kMaxPreviewPoints> trajectoryPreviewStage{};
     uint32_t trajectoryPreviewCount = 0;
+    // Buracos queimados na rede (espaco da mesa): x = lateral, y = altura acima do tampo,
+    // z = raio (m), w = calor da brasa [0..1]
+    Vec4 netHoles[4]{};
+    uint32_t netHoleCount = 0;
+    // REWIND: bolinhas fantasma no caminho que a bola vai percorrer de volta (xyz = posicao no stage,
+    // w = escala [0..1]; a primeira e a mais proxima da bola, as seguintes afinam em cone ate o alvo)
+    static constexpr uint32_t kMaxRewindGhosts = 18;
+    Vec4 rewindGhosts[kMaxRewindGhosts]{};
+    uint32_t rewindGhostCount = 0;
     bool slowMoActive = false;
     bool heroTimeActive = false;
 
@@ -714,12 +769,17 @@ struct SceneRenderState {
     std::array<BreakableTarget, kMaxBreakableTargets> targets{};
     std::array<ShatterShard, kMaxShatterShards> shards{};
     bool hideOpponent = false;
+    Vec4 glassDropAnchor{};      // BREAK GLASS: ponto de queda das bolas (xyz stage, w=1 quando travado pelo jogador)
 
     bool animeOutlines = true;
     bool animeSpeedLines = true;
     bool animeBallTrail = true;
     bool matchPointDrama = false;
     MatchSide activeServer = MatchSide::Player;
+    // REWIND: forca do efeito visual (1.0 -> 0 em ~0.6 s) e contador monotono de eventos de rewind
+    float rewindFxTimer = 0.0f;
+    uint32_t rewindEventCount = 0;
+    bool rewindPlaying = false; // animacao de rebobinar: trajectoryPreview mostra o caminho que a bola refaz
 };
 
 // ============================================================================

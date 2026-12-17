@@ -26,6 +26,7 @@ add_library(heropingpong SHARED
     Haptics.cpp
     Settings.cpp
     VrUi.cpp
+    MatchEventLog.cpp
 )
 
 target_include_directories(heropingpong PRIVATE

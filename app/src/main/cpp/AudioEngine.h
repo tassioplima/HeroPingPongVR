@@ -14,6 +14,9 @@ public:
     bool Initialize();
     void Shutdown();
     void SetPaused(bool paused);
+    // Recria o stream AAudio (ex.: ao ganhar foco pela 1a vez: streams abertos com o headset
+    // dormindo podem ficar silenciados pelo sistema via AppOps mesmo sem erro reportado)
+    void RestartStream();
 
     void UpdateMixSettings(
         float masterVolume,

@@ -6,11 +6,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 
 #include "AudioEngine.h"
 #include "CoreTypes.h"
 #include "GameLogic.h"
 #include "Haptics.h"
+#include "MatchEventLog.h"
 #include "Renderer.h"
 #include "Settings.h"
 #include "VrUi.h"
@@ -39,9 +41,8 @@ void OnAppCmd(struct android_app* app, int32_t cmd) {
     switch (cmd) {
         case APP_CMD_RESUME:
             state->resumed = true;
-            if (state->audio) {
-                state->audio->SetPaused(false);
-            }
+            // Audio so e retomado pelo loop principal quando a sessao XR estiver FOCUSED
+            // (evita musica/SFX tocando sob o menu universal / Guardian).
             HPP_LOGI("Lifecycle: APP_CMD_RESUME");
             break;
 
@@ -81,6 +82,23 @@ inline float UpdateEma(float currentEma, float sample, bool& hasSample, float al
     return currentEma * (1.0f - alpha) + sample * alpha;
 }
 
+// Encerra a Activity e continua bombeando o looper ate APP_CMD_DESTROY.
+// Retornar de android_main antes do onDestroy faz o thread de UI travar para sempre em
+// android_app_set_activity_state (onPause/onStop esperam o thread nativo) -> ANR no exit.
+void FinishAndDrainUntilDestroy(struct android_app* app) {
+    if (app->activity) {
+        ANativeActivity_finish(app->activity);
+    }
+    while (!app->destroyRequested) {
+        int events = 0;
+        struct android_poll_source* source = nullptr;
+        const int ident = ALooper_pollOnce(-1, nullptr, &events, reinterpret_cast<void**>(&source));
+        if (ident >= 0 && source) {
+            source->process(app, source);
+        }
+    }
+}
+
 } // namespace
 
 void android_main(struct android_app* app) {
@@ -100,10 +118,33 @@ void android_main(struct android_app* app) {
     hpp::GameSettings settings{};
     hpp::SettingsStore::Load(internalDataPath, settings);
 
+    // Registro de eventos com horario (placar/velocidade/RPM) para o overlay pos-gravacao no PC
+    // (scripts/overlay_recording.py). Fica em /sdcard/Android/data/<pacote>/files, acessivel por adb.
+    const auto wallClockMs = []() -> int64_t {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch()).count();
+    };
+    hpp::MatchEventLog eventLog;
+    {
+        const char* extDir = (app->activity && app->activity->externalDataPath)
+                                 ? app->activity->externalDataPath : nullptr;
+        const std::time_t now = std::time(nullptr);
+        std::tm local{};
+        localtime_r(&now, &local);
+        char stamp[32];
+        std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &local);
+        if (eventLog.Open(extDir, wallClockMs(), static_cast<int32_t>(local.tm_gmtoff), stamp, "hpp")) {
+            HPP_LOGI("Match event log: %s", eventLog.Path().c_str());
+        } else {
+            HPP_LOGW("Match event log disabled (no external data path)");
+        }
+    }
+
     hpp::XrEngine xr;
     if (!xr.Initialize(app, settings)) {
         HPP_LOGE("Failed to initialize XrEngine");
         xr.Shutdown();
+        FinishAndDrainUntilDestroy(app);
         return;
     }
 
@@ -112,6 +153,7 @@ void android_main(struct android_app* app) {
         HPP_LOGE("Failed to initialize Renderer");
         renderer.Shutdown();
         xr.Shutdown();
+        FinishAndDrainUntilDestroy(app);
         return;
     }
 
@@ -162,8 +204,28 @@ void android_main(struct android_app* app) {
     constexpr float kThermalQueryIntervalSec = 1.0f;
     float thermalQueryAccumSec = kThermalQueryIntervalSec;
 
+    // Recordes de carreira: gravacao em disco adiada (debounce) para fora do rally,
+    // evitando fopen/fprintf/rename no thread de render a cada rebatida recorde.
+    bool careerSavePending = false;
+    auto lastCareerSave = Clock::now();
+    auto flushCareerSave = [&](bool force) {
+        if (!careerSavePending) {
+            return;
+        }
+        const auto now = Clock::now();
+        const float sinceSec = std::chrono::duration<float>(now - lastCareerSave).count();
+        const bool betweenPoints = (matchState.currentRally == 0);
+        if (force || (betweenPoints && sinceSec >= 5.0f) || sinceSec >= 30.0f) {
+            hpp::SettingsStore::Save(internalDataPath, settings);
+            careerSavePending = false;
+            lastCareerSave = now;
+        }
+    };
+
     while (!app->destroyRequested && !appState.destroyRequested) {
-        int pollTimeoutMs = (appState.resumed || xr.IsSessionRunning()) ? 0 : 100;
+        // Sem sessao XR rodando nao ha xrWaitFrame para limitar o loop: bloquear no looper
+        // (antes girava a 0ms quando RESUMED + sessao IDLE, queimando CPU/bateria).
+        int pollTimeoutMs = xr.IsSessionRunning() ? 0 : 100;
         int events = 0;
         struct android_poll_source* source = nullptr;
         while (true) {
@@ -188,11 +250,32 @@ void android_main(struct android_app* app) {
         bool shouldRender = false;
         bool exitRequested = false;
         xr.PollEvents(shouldRender, exitRequested);
-        if (exitRequested) {
-            if (app->activity) {
-                ANativeActivity_finish(app->activity);
+
+        // Pausar audio fora de FOCUSED (menu universal, Guardian, headset removido) ou em PAUSE.
+        // SetPaused e barato quando o estado nao muda.
+        if (appState.audio) {
+            const bool focused = xr.IsSessionRunning() && frameInput.sessionFocused;
+            // 1o foco da sessao: recria o stream (aberto antes do foco = pode estar mutado por AppOps)
+            static bool sAudioRestartedOnFirstFocus = false;
+            if (focused && appState.resumed && !sAudioRestartedOnFirstFocus) {
+                sAudioRestartedOnFirstFocus = true;
+                appState.audio->RestartStream();
             }
-            break;
+            appState.audio->SetPaused(!appState.resumed || !focused);
+        }
+
+        if (exitRequested) {
+            flushCareerSave(true);
+            appState.audio = nullptr;
+            renderer.Shutdown();
+            audio.Shutdown();
+            xr.Shutdown();
+            FinishAndDrainUntilDestroy(app);
+            return;
+        }
+
+        if (!appState.resumed) {
+            flushCareerSave(true); // App pode ser morto em background
         }
 
         if (xr.IsSessionRunning() &&
@@ -264,6 +347,7 @@ void android_main(struct android_app* app) {
                         settings.musicVolume,
                         settings.musicEnabled);
                     hpp::SettingsStore::Save(internalDataPath, settings);
+                    careerSavePending = false; // Save completo ja inclui os recordes
                 }
                 if (uiActions.emitHoverFeedback) {
                     hpp::AudioTrigger hoverAudio{};
@@ -291,7 +375,7 @@ void android_main(struct android_app* app) {
                 }
 
                 // 2. Passo de fisica, IA e regras de jogo
-                const bool uiBlocksGameplay = vrUi.IsMenuOpen() || !frameInput.sessionFocused;
+                const bool uiBlocksGameplay = vrUi.IsMenuOpen() || vrUi.CapturedInputThisFrame() || !frameInput.sessionFocused;
                 const auto physStart = Clock::now();
                 gameLogic.Update(
                     frameInput,
@@ -301,6 +385,7 @@ void android_main(struct android_app* app) {
                     matchState,
                     stepOut);
                 const auto physEnd = Clock::now();
+                eventLog.Observe(matchState, vrUi.IsMenuOpen(), wallClockMs());
                 const float rawPhysMs = std::chrono::duration<float, std::milli>(
                     physEnd - physStart).count();
                 emaPhysicsMs = UpdateEma(emaPhysicsMs, rawPhysMs, hasPhysicsSample, kEmaAlpha);
@@ -324,8 +409,9 @@ void android_main(struct android_app* app) {
                     }
                 }
                 if (newCareerRecord) {
-                    hpp::SettingsStore::Save(internalDataPath, settings);
+                    careerSavePending = true;
                 }
+                flushCareerSave(false);
 
                 for (uint32_t i = 0; i < stepOut.audioTriggerCount; ++i) {
                     audio.EnqueueTrigger(stepOut.audioTriggers[i]);
@@ -368,6 +454,7 @@ void android_main(struct android_app* app) {
         }
     }
 
+    flushCareerSave(true);
     appState.audio = nullptr;
     renderer.Shutdown();
     audio.Shutdown();

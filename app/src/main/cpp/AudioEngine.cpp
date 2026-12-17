@@ -120,6 +120,18 @@ struct Voice {
     float spinVortexFcEnd = 720.0f;
     uint32_t spinWhirAttackSamples = 1;
     dsp::SvfFilter spinVortexBpFilter{};
+
+    // TORNADO: vento girando muito rapido (spin alto) - ruido ressonante "assobiando" com
+    // pulsacao de rotor (whup-whup) e rajadas que sobem/descem o tom
+    float tornadoAmp = 0.0f;
+    float tornadoRotorPhase = 0.0f;
+    float tornadoRotorInc = 0.0f;
+    float tornadoGustPhase = 0.0f;
+    float tornadoGustInc = 0.0f;
+    float tornadoFc = 900.0f;
+    uint32_t tornadoAttackSamples = 1;
+    dsp::SvfFilter tornadoBpFilter{};
+    dsp::SvfFilter tornadoWhistleFilter{};
 };
 
 void ResetVoice(Voice& v) {
@@ -181,6 +193,15 @@ void ResetVoice(Voice& v) {
     v.spinVortexFcEnd = 720.0f;
     v.spinWhirAttackSamples = 1;
     v.spinVortexBpFilter.Reset();
+    v.tornadoAmp = 0.0f;
+    v.tornadoRotorPhase = 0.0f;
+    v.tornadoRotorInc = 0.0f;
+    v.tornadoGustPhase = 0.0f;
+    v.tornadoGustInc = 0.0f;
+    v.tornadoFc = 900.0f;
+    v.tornadoAttackSamples = 1;
+    v.tornadoBpFilter.Reset();
+    v.tornadoWhistleFilter.Reset();
 }
 
 inline float DecayFromTau(float tauSec, float sr) {
@@ -252,6 +273,9 @@ void TriggerVoice(Voice& v, const AudioTrigger& t, float sr, uint32_t seed) {
         case AudioCueType::FloorBounce:
         case AudioCueType::SmashImpact:
         case AudioCueType::GlassShatter:
+        case AudioCueType::BalloonPop:
+        case AudioCueType::MetalClank:
+        case AudioCueType::MelonSplat:
         case AudioCueType::HeroSparkFire:
         case AudioCueType::SpinWhir: {
             constexpr float kRefDist = 0.85f;
@@ -387,23 +411,25 @@ void TriggerVoice(Voice& v, const AudioTrigger& t, float sr, uint32_t seed) {
         }
 
         case AudioCueType::PointWin: {
-            cueGain = 0.35f + 0.45f * intensity;
-            // Arpejo musical limpo C5 - E5 - G5 (+ shimmer)
-            SetPartial(v, 0, 523.25f, 0.28f, 0.130f, 0.0f, 3.0f, sr);
-            SetPartial(v, 1, 659.25f, 0.28f, 0.140f, 65.0f, 3.0f, sr);
-            SetPartial(v, 2, 783.99f, 0.34f, 0.220f, 130.0f, 3.0f, sr);
-            SetPartial(v, 3, 1567.98f, 0.09f, 0.140f, 130.0f, 4.0f, sr);
-            v.totalSamples = MsToSamples(650.0f, sr);
+            // PONTO SEU: fanfarra curta e brilhante "ta-da-DING!" (G5 -> C6 -> E6 + brilho G6)
+            cueGain = 0.60f + 0.40f * intensity;
+            SetPartial(v, 0, 783.99f, 0.30f, 0.160f, 0.0f, 3.0f, sr);
+            SetPartial(v, 1, 1046.50f, 0.32f, 0.180f, 85.0f, 3.0f, sr);
+            SetPartial(v, 2, 1318.51f, 0.38f, 0.480f, 170.0f, 4.0f, sr);
+            SetPartial(v, 3, 1567.98f, 0.16f, 0.380f, 170.0f, 6.0f, sr);
+            v.totalSamples = MsToSamples(1150.0f, sr);
             break;
         }
 
         case AudioCueType::PointLose: {
-            cueGain = 0.35f + 0.40f * intensity;
-            // Chime descendente suave E4 -> C4
+            // PONTO PERDIDO: "womp-womp" descendente cromatico (G4 -> F#4 -> F4 -> E4 longo)
+            cueGain = 0.55f + 0.35f * intensity;
             v.useTriangleMix = true;
-            SetPartial(v, 0, 329.63f, 0.26f, 0.110f, 0.0f, 4.0f, sr);
-            SetPartial(v, 1, 261.63f, 0.30f, 0.180f, 95.0f, 4.0f, sr);
-            v.totalSamples = MsToSamples(520.0f, sr);
+            SetPartial(v, 0, 392.00f, 0.30f, 0.150f, 0.0f, 8.0f, sr);
+            SetPartial(v, 1, 369.99f, 0.30f, 0.150f, 170.0f, 8.0f, sr);
+            SetPartial(v, 2, 349.23f, 0.30f, 0.150f, 340.0f, 8.0f, sr);
+            SetPartial(v, 3, 329.63f, 0.34f, 0.380f, 510.0f, 10.0f, sr);
+            v.totalSamples = MsToSamples(1200.0f, sr);
             break;
         }
 
@@ -461,6 +487,50 @@ void TriggerVoice(Voice& v, const AudioTrigger& t, float sr, uint32_t seed) {
             SetPartial(v, 2, 6700.0f * p2Var, 0.30f, 0.075f, 24.0f, 0.30f, sr);
             SetPartial(v, 3, 8200.0f * p3Var, 0.26f, 0.065f, 42.0f, 0.30f, sr);
             v.totalSamples = MsToSamples(320.0f, sr);
+            break;
+        }
+
+        case AudioCueType::BalloonPop: {
+            // "POP!": estalo de ruido largo e seco (~12 ms) + baque grave curto da borracha
+            cueGain = 0.75f + 0.25f * intensity;
+            ConfigureBandpass(v, 1900.0f * pitchVar, 0.55f, sr);
+            v.noiseAmp = 0.95f;
+            v.noiseEnv = 1.0f;
+            v.noiseDecay = DecayFromTau(0.011f, sr);
+            v.noiseAttackSamples = MsToSamples(0.2f, sr);
+            SetPartial(v, 0, 150.0f * pitchVar, 0.40f, 0.040f, 0.0f, 0.3f, sr);
+            SetPartial(v, 1, 310.0f * pitchVar, 0.18f, 0.025f, 0.0f, 0.3f, sr);
+            v.totalSamples = MsToSamples(200.0f, sr);
+            break;
+        }
+
+        case AudioCueType::MetalClank: {
+            // Lata de aluminio: "TONK" metalico com parciais inarmonicos curtos
+            cueGain = 0.62f + 0.38f * intensity;
+            ConfigureBandpass(v, 3200.0f, 1.10f, sr);
+            v.noiseAmp = 0.45f * (0.6f + 0.4f * intensity);
+            v.noiseEnv = 1.0f;
+            v.noiseDecay = DecayFromTau(0.006f, sr);
+            v.noiseAttackSamples = MsToSamples(0.2f, sr);
+            SetPartial(v, 0, 1180.0f * pitchVar, 0.34f, 0.140f, 0.0f, 0.3f, sr);
+            SetPartial(v, 1, 2650.0f * pitchVar, 0.26f, 0.090f, 0.0f, 0.3f, sr);
+            SetPartial(v, 2, 4130.0f * pitchVar, 0.18f, 0.060f, 6.0f, 0.3f, sr);
+            SetPartial(v, 3, 560.0f * pitchVar, 0.22f, 0.080f, 0.0f, 0.5f, sr);
+            v.totalSamples = MsToSamples(420.0f, sr);
+            break;
+        }
+
+        case AudioCueType::MelonSplat: {
+            // Melancia: "SPLOSH" grave e molhado (ruido medio-grave + baque)
+            cueGain = 0.75f + 0.25f * intensity;
+            ConfigureBandpass(v, 650.0f * pitchVar, 0.70f, sr);
+            v.noiseAmp = 0.95f;
+            v.noiseEnv = 1.0f;
+            v.noiseDecay = DecayFromTau(0.060f, sr);
+            v.noiseAttackSamples = MsToSamples(1.5f, sr);
+            SetPartial(v, 0, 92.0f * pitchVar, 0.55f, 0.090f, 0.0f, 0.8f, sr);
+            SetPartial(v, 1, 205.0f * pitchVar, 0.28f, 0.050f, 4.0f, 0.8f, sr);
+            v.totalSamples = MsToSamples(340.0f, sr);
             break;
         }
 
@@ -532,6 +602,53 @@ void TriggerVoice(Voice& v, const AudioTrigger& t, float sr, uint32_t seed) {
             v.spinVortexFcStart = vortexStart;
             v.spinVortexFcEnd = Clamp(vortexStart * 0.78f, 650.0f, 1800.0f);
             v.spinVortexAmp = (0.26f + 0.32f * spinNorm) * (0.60f + 0.40f * intensity);
+            v.spinVortexBpFilter.SetCoeffs(v.spinVortexFcStart, 1.35f, sr);
+
+            // Spin forte: acrescenta o TORNADO (vento girando) e alonga o som enquanto a bola voa
+            if (spinNorm >= 0.32f) {
+                const float tn = Clamp((spinNorm - 0.32f) / 0.55f, 0.0f, 1.0f);
+                v.totalSamples = MsToSamples(700.0f + 650.0f * tn, sr);
+                v.tornadoAmp = (0.30f + 0.45f * tn) * (0.65f + 0.35f * intensity);
+                const float rotorHz = 13.0f + 15.0f * tn; // pulsacao do giro do vento
+                v.tornadoRotorInc = kTwoPi * rotorHz / v.voiceSampleRate;
+                v.tornadoGustInc = kTwoPi * (2.2f + 1.4f * tn) / v.voiceSampleRate;
+                v.tornadoFc = (700.0f + 500.0f * tn) * pitchVar;
+                v.tornadoAttackSamples = MsToSamples(70.0f, sr);
+                v.tornadoBpFilter.SetCoeffs(v.tornadoFc, 1.1f, sr);
+                v.tornadoWhistleFilter.SetCoeffs(v.tornadoFc * 2.0f, 9.0f, sr);
+            }
+            break;
+        }
+
+        case AudioCueType::Rewind: {
+            // "Fita rebobinando": reaproveita o sintetizador do SpinWhir com sweep descendente longo,
+            // flutter de fita (wow) e vortice de ruido varrendo de agudo para grave (0..560 ms)
+            cueGain = 0.55f + 0.35f * intensity;
+            v.useSpinWhir = true;
+            v.spinNormVal = 1.0f;
+
+            v.spinZipSamples = MsToSamples(70.0f, sr);
+            v.spinZipAttackSamples = MsToSamples(2.0f, sr);
+            v.spinZipAmp = 0.30f;
+            v.spinZipPitchVar = pitchVar;
+            v.spinZipBpFilter.SetCoeffs(1100.0f * pitchVar, 1.85f, sr);
+
+            // Longo e grave: acompanha o rebobinar em camera lenta (~1.6 s, wow de fita lento)
+            v.totalSamples = MsToSamples(1600.0f, sr);
+            v.spinWhirAttackSamples = MsToSamples(40.0f, sr);
+            v.spinF0Start = 620.0f * pitchVar;
+            v.spinF0End = 110.0f * pitchVar;
+
+            v.spinLfoPhase = 0.0f;
+            v.spinLfoInc = kTwoPi * 6.0f / v.voiceSampleRate;
+
+            v.spinPhase0 = 0.0f;
+            v.spinPhase1 = 0.0f;
+            v.spinToneAmp = 0.34f;
+
+            v.spinVortexFcStart = 2600.0f;
+            v.spinVortexFcEnd = 700.0f;
+            v.spinVortexAmp = 0.30f;
             v.spinVortexBpFilter.SetCoeffs(v.spinVortexFcStart, 1.35f, sr);
             break;
         }
@@ -710,7 +827,30 @@ inline float SynthesizeVoiceSample(Voice& v) {
         const float toneOut = (fundOsc + harmOsc) * v.spinToneAmp * amMod;
         const float phase2Out = (toneOut + vortexOut) * whirEnv;
 
-        sum += std::tanh((zipOut + phase2Out) * 1.15f) * 0.82f;
+        float tornadoOut = 0.0f;
+        if (v.tornadoAmp > 0.0f) {
+            const float rotor = 0.5f + 0.5f * std::sin(v.tornadoRotorPhase);
+            v.tornadoRotorPhase += v.tornadoRotorInc;
+            if (v.tornadoRotorPhase >= kTwoPi) v.tornadoRotorPhase -= kTwoPi;
+            const float gust = std::sin(v.tornadoGustPhase);
+            v.tornadoGustPhase += v.tornadoGustInc;
+            if (v.tornadoGustPhase >= kTwoPi) v.tornadoGustPhase -= kTwoPi;
+            if ((sIdx & 15u) == 0u) {
+                const float fc = v.tornadoFc * (1.0f + 0.38f * gust) * (1.0f + 0.10f * (rotor - 0.5f));
+                v.tornadoBpFilter.SetCoeffs(fc, 1.1f, v.voiceSampleRate);
+                v.tornadoWhistleFilter.SetCoeffs(fc * 2.0f, 9.0f, v.voiceSampleRate);
+            }
+            const float n = NextWhiteNoise(v.rngState);
+            const float body = v.tornadoBpFilter.ProcessBandpass(n);
+            const float whistle = v.tornadoWhistleFilter.ProcessBandpass(n) * 1.8f;
+            const float att = (sIdx < v.tornadoAttackSamples)
+                ? (static_cast<float>(sIdx + 1u) / static_cast<float>(v.tornadoAttackSamples)) : 1.0f;
+            const float rel = (normT > 0.70f) ? Clamp((1.0f - normT) / 0.30f, 0.0f, 1.0f) : 1.0f;
+            const float am = 0.35f + 0.65f * rotor * rotor;
+            tornadoOut = (body + whistle * (0.55f + 0.45f * gust * gust)) * am * att * rel * v.tornadoAmp;
+        }
+
+        sum += std::tanh((zipOut + phase2Out + tornadoOut) * 1.15f) * 0.82f;
     }
 
     // Fade-out de segurança nos últimos 64 samples para evitar clique de truncamento
@@ -752,6 +892,9 @@ struct AudioEngine::Impl {
     std::atomic<uint64_t> packedMusicContext{1ull}; // Bit 0 = inMenu = true na inicialização
     std::chrono::steady_clock::time_point lastReopenAttempt{};
     bool hasReopenAttempt = false;
+    // Backoff exponencial (250 ms -> 4 s): openStream bloqueia o main/render thread
+    // por dezenas de ms; tentar a 4 Hz sem dispositivo causaria judder contínuo no HMD.
+    uint32_t reopenBackoffMs = 250;
 
     static_assert(std::atomic<uint64_t>::is_always_lock_free,
                   "packedMusicContext must be lock-free");
@@ -792,6 +935,7 @@ struct AudioEngine::Impl {
 
     bool OpenAndStartStream();
     void CloseStream();
+    void TryRecoverStream();
 
     bool PopTrigger(AudioTrigger& out) {
         const uint32_t r = readIdx.load(std::memory_order_relaxed);
@@ -849,6 +993,9 @@ struct AudioEngine::Impl {
                     self->sfxEnv = std::max(self->sfxEnv, 0.18f * sfxDuckScale);
                 } else if (trig.cue == AudioCueType::SmashImpact ||
                            trig.cue == AudioCueType::GlassShatter ||
+                           trig.cue == AudioCueType::BalloonPop ||
+                           trig.cue == AudioCueType::MetalClank ||
+                           trig.cue == AudioCueType::MelonSplat ||
                            trig.cue == AudioCueType::HeroSparkFire) {
                     self->sfxEnv = std::max(self->sfxEnv, 0.48f * sfxDuckScale);
                 } else if (trig.cue == AudioCueType::PointWin ||
@@ -947,10 +1094,11 @@ struct AudioEngine::Impl {
         aaudio_result_t error) {
         auto* self = static_cast<Impl*>(userData);
         if (!self) return;
-        if (error == AAUDIO_ERROR_DISCONNECTED) {
-            // Apenas sinaliza atomicamente; o main thread reabre o stream com segurança
-            self->streamLost.store(true, std::memory_order_release);
-        }
+        // O error callback do AAudio só é invocado quando o stream ficou inutilizável
+        // (DISCONNECTED em troca de rota/sleep do headset, mas também INTERNAL/TIMEOUT etc.).
+        // Apenas sinaliza atomicamente; o main thread reabre o stream com segurança.
+        (void)error;
+        self->streamLost.store(true, std::memory_order_release);
     }
 };
 
@@ -1014,6 +1162,7 @@ bool AudioEngine::Impl::OpenAndStartStream() {
         stream = candidate;
         streamLost.store(false, std::memory_order_release);
         hasReopenAttempt = false;
+        reopenBackoffMs = 250;
         return true;
     }
 
@@ -1025,6 +1174,28 @@ void AudioEngine::Impl::CloseStream() {
         AAudioStream_requestStop(stream);
         AAudioStream_close(stream);
         stream = nullptr;
+    }
+}
+
+// Recuperação no thread produtor (main loop). Cobre tanto o stream sinalizado como perdido
+// pelo error callback quanto o caso em que uma reabertura anterior falhou (stream == nullptr),
+// que antes ficava permanentemente mudo.
+void AudioEngine::Impl::TryRecoverStream() {
+    if (paused.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (stream != nullptr && !streamLost.load(std::memory_order_acquire)) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (hasReopenAttempt &&
+        (now - lastReopenAttempt) < std::chrono::milliseconds(reopenBackoffMs)) {
+        return;
+    }
+    lastReopenAttempt = now;
+    hasReopenAttempt = true;
+    if (!OpenAndStartStream()) {
+        reopenBackoffMs = std::min<uint32_t>(reopenBackoffMs * 2u, 4000u);
     }
 }
 
@@ -1058,6 +1229,16 @@ void AudioEngine::Shutdown() {
     impl_ = nullptr;
 }
 
+void AudioEngine::RestartStream() {
+    if (!impl_) return;
+    impl_->hasReopenAttempt = false;
+    impl_->reopenBackoffMs = 250;
+    impl_->OpenAndStartStream();
+    if (impl_->isPaused && impl_->stream) {
+        AAudioStream_requestPause(impl_->stream);
+    }
+}
+
 void AudioEngine::SetPaused(bool paused) {
     if (!impl_) return;
     impl_->paused.store(paused, std::memory_order_release);
@@ -1072,11 +1253,16 @@ void AudioEngine::SetPaused(bool paused) {
             AAudioStream_requestPause(impl_->stream);
         }
     } else {
+        // Resume sempre tenta imediatamente (sem backoff) e reinicia o backoff.
+        impl_->hasReopenAttempt = false;
+        impl_->reopenBackoffMs = 250;
         if (impl_->streamLost.load(std::memory_order_acquire) || !impl_->stream) {
             impl_->OpenAndStartStream();
         } else {
+            // Após sleep/wake do Quest o stream pode voltar DISCONNECTED ou em estado inválido
+            // (AAUDIO_ERROR_INVALID_STATE); qualquer falha de start exige reabrir.
             const aaudio_result_t res = AAudioStream_requestStart(impl_->stream);
-            if (res == AAUDIO_ERROR_DISCONNECTED) {
+            if (res != AAUDIO_OK) {
                 impl_->OpenAndStartStream();
             }
         }
@@ -1114,22 +1300,17 @@ void AudioEngine::UpdateMusicContext(
         (static_cast<uint64_t>(rallyCount) << 16) |
         (static_cast<uint64_t>(speedX100) << 32);
     impl_->packedMusicContext.store(packed, std::memory_order_release);
+
+    // Chamado todo frame pelo main loop: garante recuperação do stream mesmo quando nenhum
+    // SFX é disparado (ex.: menu parado só com música após troca de rota de áudio).
+    impl_->TryRecoverStream();
 }
 
 bool AudioEngine::EnqueueTrigger(const AudioTrigger& trigger) {
     if (!impl_) return false;
 
-    // Recuperação segura de stream desconectado no thread produtor (main loop) com cooldown de 250 ms
-    if (impl_->streamLost.load(std::memory_order_acquire) &&
-        !impl_->paused.load(std::memory_order_acquire)) {
-        const auto now = std::chrono::steady_clock::now();
-        if (!impl_->hasReopenAttempt ||
-            (now - impl_->lastReopenAttempt) >= std::chrono::milliseconds(250)) {
-            impl_->lastReopenAttempt = now;
-            impl_->hasReopenAttempt = true;
-            impl_->OpenAndStartStream();
-        }
-    }
+    // Recuperação segura de stream desconectado no thread produtor (main loop) com backoff
+    impl_->TryRecoverStream();
 
     const uint32_t w = impl_->writeIdx.load(std::memory_order_relaxed);
     const uint32_t r = impl_->readIdx.load(std::memory_order_acquire);

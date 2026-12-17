@@ -1585,6 +1585,13 @@ bool XrEngine::BeginFrame(FrameInput& outInput, FrameRenderTarget& outTarget,
         outShouldRender = false;
         return true;
     }
+    // Orientacao dos olhos invalida (tracking perdido): nao renderizar com pose lixo/identidade.
+    // EndFrame ainda e chamado (0 layers), mantendo o pareamento Wait/Begin/End.
+    // (Posicao invalida isolada e tolerada: o runtime mantem a ultima posicao conhecida.)
+    if ((viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) == 0) {
+        outShouldRender = false;
+        return true;
+    }
 
     // Acquire & wait swapchain image(s)
     const uint32_t scCount = impl_->isMultiview ? 1u : 2u;

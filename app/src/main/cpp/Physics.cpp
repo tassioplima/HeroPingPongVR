@@ -57,7 +57,9 @@ inline bool PointInPaddleEllipse(float x, float y) {
     return (nx * nx + ny * ny) <= 1.0f;
 }
 
-// Resolve intersecao do segmento [local0, local1] com o cilindro eliptico |z| <= halfH
+// Resolve intersecao do segmento [local0, local1] com o cilindro eliptico |z| <= halfH.
+// Calcula o intervalo do segmento dentro da faixa de espessura e testa a entrada pela face
+// e tambem pela borda eliptica (golpes obliquos na borda nao atravessam a raquete).
 inline bool SegmentHitsPaddleSlab(
     const Vec3& local0,
     const Vec3& local1,
@@ -67,47 +69,39 @@ inline bool SegmentHitsPaddleSlab(
     float& outNormalSignZ,
     bool& outStartedInsideZ)
 {
-    outStartedInsideZ = false;
+    outStartedInsideZ = (std::fabs(local0.z) <= halfH);
     const float dz = local1.z - local0.z;
 
-    if (local0.z > halfH) {
-        if (local1.z <= halfH && dz < -1e-7f) {
-            const float t = Clamp((halfH - local0.z) / dz, 0.0f, 1.0f);
-            const Vec3 hit = Lerp(local0, local1, t);
-            if (PointInPaddleEllipse(hit.x, hit.y)) {
-                outT = t;
-                outLocalHit = hit;
-                outNormalSignZ = 1.0f;
-                return true;
-            }
+    float ta = 0.0f;
+    float tb = 1.0f;
+    if (std::fabs(dz) < 1e-7f) {
+        if (!outStartedInsideZ) {
+            return false;
         }
-        return false;
+    } else {
+        float t1 = (-halfH - local0.z) / dz;
+        float t2 = (halfH - local0.z) / dz;
+        if (t1 > t2) std::swap(t1, t2);
+        ta = std::max(0.0f, t1);
+        tb = std::min(1.0f, t2);
+        if (ta > tb) {
+            return false;
+        }
     }
 
-    if (local0.z < -halfH) {
-        if (local1.z >= -halfH && dz > 1e-7f) {
-            const float t = Clamp((-halfH - local0.z) / dz, 0.0f, 1.0f);
-            const Vec3 hit = Lerp(local0, local1, t);
-            if (PointInPaddleEllipse(hit.x, hit.y)) {
-                outT = t;
-                outLocalHit = hit;
-                outNormalSignZ = -1.0f;
-                return true;
-            }
+    const Vec3 pa = Lerp(local0, local1, ta);
+    if (PointInPaddleEllipse(pa.x, pa.y)) {
+        outT = ta;
+        outLocalHit = pa;
+        if (outStartedInsideZ) {
+            outNormalSignZ = (local0.z >= 0.0f) ? 1.0f : -1.0f;
+        } else {
+            outNormalSignZ = (dz < 0.0f) ? 1.0f : -1.0f;
         }
-        return false;
-    }
-
-    // local0 ja esta dentro da faixa de espessura |z| <= halfH
-    outStartedInsideZ = true;
-    if (PointInPaddleEllipse(local0.x, local0.y)) {
-        outT = 0.0f;
-        outLocalHit = local0;
-        outNormalSignZ = (local0.z >= 0.0f) ? 1.0f : -1.0f;
         return true;
     }
 
-    // Verifica entrada lateral pela borda eliptica enquanto |z| <= halfH
+    // Entrada lateral pela borda eliptica enquanto |z| <= halfH
     const float dx = local1.x - local0.x;
     const float dy = local1.y - local0.y;
     const float rx = kPaddleRadiusX;
@@ -119,14 +113,12 @@ inline bool SegmentHitsPaddleSlab(
         const float disc = B * B - 4.0f * A * C;
         if (disc >= 0.0f) {
             const float t = (-B - std::sqrt(disc)) / (2.0f * A);
-            if (t >= 0.0f && t <= 1.0f) {
+            if (t >= ta && t <= tb) {
                 const Vec3 hit = Lerp(local0, local1, t);
-                if (std::fabs(hit.z) <= halfH) {
-                    outT = t;
-                    outLocalHit = hit;
-                    outNormalSignZ = (hit.z >= 0.0f) ? 1.0f : -1.0f;
-                    return true;
-                }
+                outT = t;
+                outLocalHit = hit;
+                outNormalSignZ = (hit.z >= 0.0f) ? 1.0f : -1.0f;
+                return true;
             }
         }
     }
@@ -172,6 +164,7 @@ inline void StepAeroCore(
 
 inline bool ResolveTableBounceCore(
     BallState& ball,
+    const Vec3& prevPos,
     float tableHeight,
     float spinMult,
     PhysicsEvent& outEvent)
@@ -179,10 +172,21 @@ inline bool ResolveTableBounceCore(
     if (ball.vel.y >= 0.0f) return false;
 
     const float surfaceY = tableHeight;
-    if (ball.pos.y - kBallRadius > surfaceY) return false;
-    if (ball.pos.y < surfaceY - kTableThickness - kBallRadius) return false;
-    if (std::fabs(ball.pos.x) > kTableHalfWidth + kTableEdgeTolerance) return false;
-    if (std::fabs(ball.pos.z) > kTableHalfLength + kTableEdgeTolerance) return false;
+    const float contactY = surfaceY + kBallRadius;
+    if (ball.pos.y > contactY) return false;
+
+    // Swept: se o passo comecou acima do plano de contato, avalia os limites da mesa no
+    // instante exato do cruzamento (evita perder bolas de borda e tunelamento vertical rapido)
+    Vec3 contact = ball.pos;
+    if (prevPos.y > contactY) {
+        const float denom = prevPos.y - ball.pos.y;
+        const float t = (denom > 1e-9f) ? Clamp((prevPos.y - contactY) / denom, 0.0f, 1.0f) : 1.0f;
+        contact = Lerp(prevPos, ball.pos, t);
+    } else if (ball.pos.y < surfaceY - kTableThickness - kBallRadius) {
+        return false;
+    }
+    if (std::fabs(contact.x) > kTableHalfWidth + kTableEdgeTolerance) return false;
+    if (std::fabs(contact.z) > kTableHalfLength + kTableEdgeTolerance) return false;
 
     ball.pos.y = surfaceY + kBallRadius;
 
@@ -208,10 +212,10 @@ inline bool ResolveTableBounceCore(
     ball.vel += (Vec3{0.0f, jn, 0.0f} + jt) / kBallMass;
     ball.spinRadPerSec += (Cross(rBall, jt) / kBallInertia) * spinScale;
 
-    outEvent.type = (ball.pos.z >= 0.0f)
+    outEvent.type = (contact.z >= 0.0f)
         ? PhysicsEventType::TableBouncePlayer
         : PhysicsEventType::TableBounceAi;
-    outEvent.worldPosTable = {ball.pos.x, surfaceY, ball.pos.z};
+    outEvent.worldPosTable = {contact.x, surfaceY, contact.z};
     outEvent.impactSpeed = -vn;
     outEvent.tangentialSpeed = vt;
     outEvent.spinRpm = ComputeSpinRpm(ball.spinRadPerSec);
@@ -240,6 +244,7 @@ void Physics::ResetBall(BallState& ball, const Vec3& pos, const Vec3& vel, const
     player2HitCooldown_ = 0.0f;
     aiHitCooldown_ = 0.0f;
     netHitCooldown_ = 0.0f;
+    tableContactLastStep_ = false;
 }
 
 void Physics::StepBallAerodynamics(BallState& ball, float dt, const GameSettings& settings) {
@@ -347,8 +352,8 @@ bool Physics::SweptBallVsPaddle(
     return true;
 }
 
-bool Physics::ResolveTableCollision(BallState& ball, float tableHeight, float spinMult, PhysicsEvent& outEvent) {
-    return ResolveTableBounceCore(ball, tableHeight, spinMult, outEvent);
+bool Physics::ResolveTableCollision(BallState& ball, const Vec3& prevBallPos, float tableHeight, float spinMult, PhysicsEvent& outEvent) {
+    return ResolveTableBounceCore(ball, prevBallPos, tableHeight, spinMult, outEvent);
 }
 
 bool Physics::ResolveNetCollision(BallState& ball, const Vec3& prevBallPos, float tableHeight, PhysicsEvent& outEvent) {
@@ -438,6 +443,19 @@ bool Physics::ResolveNetCollision(BallState& ball, const Vec3& prevBallPos, floa
     const Vec3 closest = closestOnNetBox(hitPos);
     const Vec3 diff = hitPos - closest;
     const float preSpeed = Length(ball.vel);
+
+    // BOLA DE FOGO (Hero Time): ignora a rede, abre um buraco e segue em direcao ao oponente
+    if (ball.pierceNet && ball.onFire) {
+        ball.vel *= 0.97f;
+        netHitCooldown_ = 0.30f;
+        outEvent.type = PhysicsEventType::NetPierce;
+        outEvent.worldPosTable = {Clamp(hitPos.x, -kNetHalfWidth, kNetHalfWidth),
+                                  Clamp(hitPos.y, netMinY, netMaxY), 0.0f};
+        outEvent.impactSpeed = preSpeed;
+        outEvent.tangentialSpeed = 0.0f;
+        outEvent.spinRpm = ComputeSpinRpm(ball.spinRadPerSec);
+        return true;
+    }
     const Vec3 fallbackNormal = {0.0f, 0.0f, (ball.vel.z >= 0.0f) ? -1.0f : 1.0f};
     const Vec3 n = Normalized(diff, fallbackNormal);
 
@@ -525,6 +543,7 @@ PhysicsStepResult Physics::StepFrame(
         return result;
     }
 
+    result.substeps = static_cast<uint32_t>(steps);
     const float tableHeight = Clamp(settings.tableHeight, 0.65f, 0.90f);
     const float spinMult = Clamp(settings.spinMultiplier, 0.7f, 1.3f);
     const bool hasPlayer2 = (player2Prev != nullptr && player2Curr != nullptr);
@@ -569,9 +588,13 @@ PhysicsStepResult Physics::StepFrame(
         }
         {
             PhysicsEvent ev{};
-            if (ResolveTableCollision(ball, tableHeight, spinMult, ev)) {
+            const bool tableContact = ResolveTableCollision(ball, prevBallPos, tableHeight, spinMult, ev);
+            // Contato de repouso/rolagem (micro-quiques da gravidade a cada sub-step) nao gera eventos
+            // repetidos: evita inundar audio/regras com dezenas de "quiques" por frame
+            if (tableContact && !(tableContactLastStep_ && ev.impactSpeed < 0.15f)) {
                 PushEvent(result, ev);
             }
+            tableContactLastStep_ = tableContact;
         }
         {
             PhysicsEvent ev{};
@@ -622,7 +645,7 @@ bool Physics::PredictBallAtPlaneZ(
         StepAeroCore(sim, kPredDt, clampedSpin, clampedDrag);
 
         PhysicsEvent dummy{};
-        ResolveTableBounceCore(sim, clampedTableH, clampedSpin, dummy);
+        ResolveTableBounceCore(sim, prevPos, clampedTableH, clampedSpin, dummy);
 
         if (sim.pos.y <= kBallRadius && sim.vel.y < 0.0f) {
             return false;

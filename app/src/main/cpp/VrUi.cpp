@@ -35,6 +35,14 @@ constexpr Vec4 kColTextCyan{0.220f, 0.850f, 0.980f, 1.0f};
 constexpr Vec4 kColTextGreen{0.133f, 0.773f, 0.369f, 1.0f};
 constexpr Vec4 kColTextAmber{0.961f, 0.620f, 0.043f, 1.0f};
 constexpr Vec4 kColTextRed{0.937f, 0.267f, 0.267f, 1.0f};
+// Texto escuro sobre botões CTA verdes: branco sobre #10B981 fica ~2.4:1 (abaixo de WCAG AA 4.5:1);
+// tinta escura sobre o mesmo verde fica ~7.5:1.
+constexpr Vec4 kColCtaText{0.039f, 0.047f, 0.071f, 1.0f};
+
+// Painel "perdido": se o jogador girou/andou para longe do menu aberto (ex.: recenter do Quest
+// mudou o stage space), re-ancorar automaticamente para evitar soft-lock com gameplay bloqueado.
+constexpr float kPanelLostDistMeters = 3.0f;
+constexpr float kPanelBehindReanchorSec = 1.5f;
 
 struct UiRect2D {
     int32_t id = -1;
@@ -175,7 +183,7 @@ const char* GameModeShortName(GameMode mode) {
         case GameMode::EndlessRally:    return "RALLY";
         case GameMode::SmashPractice:   return "ATTACK DBG";
         case GameMode::ServeBot:        return "SERVE BOT";
-        case GameMode::TargetSmash:     return "TARGETS";
+        case GameMode::TargetSmash:     return "BREAK GLASS";
         case GameMode::SuperhotTime:    return "SUPERHOT";
     }
     return "MATCH";
@@ -328,6 +336,7 @@ enum WidgetId : int32_t {
     kPlayBallSpdDec = 110,
     kPlayBallSpdInc = 111,
     kPlaySlowMode = 112,
+    kPlayInfiniteHero = 113,
 
     // PERF tab
     kPerfHz = 200,
@@ -338,6 +347,7 @@ enum WidgetId : int32_t {
     kPerfGpu = 205,
     kPerfColor = 206,
     kPerfResume = 207,
+    kPerfShotHud = 208,
 
     // STYLE / AUDIO tab
     kStylePreset = 300,
@@ -465,6 +475,41 @@ void VrUi::Initialize() {
     prevHoveredWidgetId_ = -1;
     panelAnchored_ = false;
     activeLaserHand_ = Hand::Right;
+    capturedInputThisFrame_ = false;
+    panelBehindTimerSec_ = 0.0f;
+}
+
+void VrUi::MaybeReanchorLostPanel(const FrameInput& input) {
+    if (!panelAnchored_) {
+        return;
+    }
+    if (input.recenterRequested) {
+        panelAnchored_ = false;
+        panelBehindTimerSec_ = 0.0f;
+        return;
+    }
+    const Vec3 toPanel = panelCenterStage_ - input.hmdPos;
+    const float dist = std::sqrt(Dot(toPanel, toPanel));
+    if (!std::isfinite(dist)) {
+        return;
+    }
+    if (dist > kPanelLostDistMeters) {
+        panelAnchored_ = false;
+        panelBehindTimerSec_ = 0.0f;
+        return;
+    }
+    const Vec3 hmdFwd = input.hmdRot.RotateVec({0.0f, 0.0f, -1.0f});
+    const bool behind = (dist > 1e-3f) && (Dot(toPanel, hmdFwd) < 0.0f);
+    if (behind) {
+        const float dt = std::isfinite(input.deltaTimeSec) ? Clamp(input.deltaTimeSec, 0.0f, 0.1f) : 0.0f;
+        panelBehindTimerSec_ += dt;
+        if (panelBehindTimerSec_ >= kPanelBehindReanchorSec) {
+            panelAnchored_ = false;
+            panelBehindTimerSec_ = 0.0f;
+        }
+    } else {
+        panelBehindTimerSec_ = 0.0f;
+    }
 }
 
 void VrUi::AnchorPanelToHmd(const FrameInput& input) {
@@ -510,6 +555,7 @@ void VrUi::UpdateAndBuild(
     outRenderList.quadCount = 0;
     outRenderList.lineCount = 0;
     outActions = UiActions{};
+    const bool menuOpenAtFrameStart = menuOpen_;
 
     const bool togglePressed =
         input.hands[0].secondaryBtnJustPressed || input.hands[0].menuJustPressed ||
@@ -536,15 +582,139 @@ void VrUi::UpdateAndBuild(
 
     // 3. Interactive 3D Settings & Performance Panel
     if (menuOpen_) {
+        MaybeReanchorLostPanel(input);
         if (!panelAnchored_) {
             AnchorPanelToHmd(input);
         }
         BuildMenuPanel(input, caps, inOutSettings, outRenderList, outActions);
+        if (menuOpen_) {
+            BuildSessionRecords(match, inOutSettings, outRenderList);
+        }
     } else {
         hoveredWidgetId_ = -1;
+        panelBehindTimerSec_ = 0.0f;
     }
 
+    // 4. HUD de velocidade/RPM da minha ultima raquetada, fixo no canto superior direito da visao
+    if (!menuOpen_ && inOutSettings.showShotHud) {
+        BuildShotHud(input, match, outRenderList);
+    } else {
+        shotHudInit_ = false;
+    }
+
+    capturedInputThisFrame_ = menuOpenAtFrameStart || menuOpen_;
     prevHoveredWidgetId_ = hoveredWidgetId_;
+}
+
+namespace {
+const char* SpinShortName(SpinClass sc) {
+    switch (sc) {
+    case SpinClass::Topspin: return "TOPSPIN";
+    case SpinClass::Backspin: return "BACKSPIN";
+    case SpinClass::Sidespin: return "SIDESPIN";
+    default: return "FLAT";
+    }
+}
+} // namespace
+
+void VrUi::BuildShotHud(const FrameInput& input, const MatchState& match, UiRenderList& outRenderList) {
+    const float dt = (std::isfinite(input.deltaTimeSec) && input.deltaTimeSec > 0.0f)
+                         ? std::min(input.deltaTimeSec, 0.1f) : (1.0f / 90.0f);
+    // Alvo: ~0.7 m a frente, deslocado para a direita/cima (~14 graus / ~9 graus), virado para o olho
+    const Quat headRot = input.hmdRot.Normalized();
+    const Vec3 targetPos = input.hmdPos + headRot.RotateVec({0.175f, 0.115f, -0.70f});
+    const Quat targetRot = (headRot * Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, -0.24f) *
+                            Quat::FromAxisAngle({1.0f, 0.0f, 0.0f}, 0.16f)).Normalized();
+    if (!shotHudInit_ || !std::isfinite(shotHudPos_.x) || Length(shotHudPos_ - targetPos) > 1.0f) {
+        shotHudPos_ = targetPos;
+        shotHudRot_ = targetRot;
+        shotHudInit_ = true;
+    } else {
+        // "Lazy follow" suave: acompanha a cabeca sem tremer (mais confortavel que travar 100%)
+        const float a = 1.0f - std::exp(-16.0f * dt);
+        shotHudPos_ = Lerp(shotHudPos_, targetPos, a);
+        shotHudRot_ = Quat::Slerp(shotHudRot_, targetRot, a).Normalized();
+    }
+
+    if (match.myShotSerial != shotHudSerial_) {
+        shotHudSerial_ = match.myShotSerial;
+        shotHudFlash_ = 1.0f;
+    }
+    shotHudFlash_ = std::max(0.0f, shotHudFlash_ - dt / 1.2f);
+
+    const PanelBasis b = MakeBasis(shotHudPos_, shotHudRot_);
+    constexpr float kW = 0.200f;
+    constexpr float kH = 0.098f;
+    const float fl = shotHudFlash_;
+    const Vec4 frameCol{kColTextCyan.x, kColTextCyan.y, kColTextCyan.z, 0.30f + 0.60f * fl};
+    EmitQuad(outRenderList, b.origin, b.rot, {kW + 0.006f, kH + 0.006f}, frameCol);
+    EmitQuad(outRenderList, b.origin + b.normal * 0.0008f, b.rot, {kW, kH}, {0.030f, 0.040f, 0.065f, 0.72f});
+
+    const bool hasShot = match.myShotSerial > 0u;
+    const int kmh = hasShot ? std::clamp(static_cast<int>(std::lround(match.myLastShotKmh)), 0, 999) : 0;
+    const int rpm = hasShot ? std::clamp(static_cast<int>(std::lround(match.myLastShotRpm)), 0, 99999) : 0;
+    const bool isTop = hasShot && match.sessionTopShotKmh > 1.0f && match.myLastShotKmh >= match.sessionTopShotKmh - 0.05f;
+
+    char buf[32];
+    if (hasShot) {
+        std::snprintf(buf, sizeof(buf), "%d KM/H", kmh);
+    } else {
+        std::snprintf(buf, sizeof(buf), "-- KM/H");
+    }
+    const Vec4 kmhCol = isTop ? kColTextAmber : kColTextWhite;
+    EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                    0.0f, 0.024f, 0.0016f, buf, 0.030f + 0.004f * fl, kmhCol, TextAlign::Center, 10);
+
+    if (hasShot) {
+        std::snprintf(buf, sizeof(buf), "%d RPM %s", rpm, SpinShortName(match.myLastSpinClass));
+    } else {
+        std::snprintf(buf, sizeof(buf), "-- RPM");
+    }
+    EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                    0.0f, -0.010f, 0.0016f, buf, 0.0145f, kColTextCyan, TextAlign::Center, 18);
+
+    const int top = std::clamp(static_cast<int>(std::lround(match.sessionTopShotKmh)), 0, 999);
+    if (hasShot && match.myLastShotWasServe) {
+        std::snprintf(buf, sizeof(buf), "SERVE  TOP %d", top);
+    } else {
+        std::snprintf(buf, sizeof(buf), "TOP %d KM/H", top);
+    }
+    EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                    0.0f, -0.034f, 0.0016f, buf, 0.0125f, kColTextMuted, TextAlign::Center, 18);
+}
+
+void VrUi::BuildSessionRecords(const MatchState& match, const GameSettings& settings, UiRenderList& outRenderList) const {
+    // Faixa logo ACIMA do painel de pause: recordes das jogadas desta sessao
+    const PanelBasis pb = MakeBasis(panelCenterStage_, panelRotStage_);
+    const Vec3 origin = pb.origin + pb.up * (kPanelHalfH + 0.085f);
+    const PanelBasis b = MakeBasis(origin, panelRotStage_);
+    constexpr float kW = kPanelWidth;
+    constexpr float kH = 0.130f;
+    EmitQuad(outRenderList, b.origin, b.rot, {kW + 0.022f, kH + 0.022f}, kColInkFrame);
+    EmitQuad(outRenderList, b.origin + b.normal * 0.001f, b.rot, {kW, kH}, {0.035f, 0.047f, 0.071f, 0.94f});
+
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "SESSION RECORDS  (%u SHOTS)", static_cast<unsigned>(match.sessionShots));
+    EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                    0.0f, 0.036f, 0.003f, buf, 0.024f, kColTextCyan, TextAlign::Center, 30);
+
+    const int top = std::clamp(static_cast<int>(std::lround(match.sessionTopShotKmh)), 0, 999);
+    const int srv = std::clamp(static_cast<int>(std::lround(match.sessionTopServeKmh)), 0, 999);
+    const int rpm = std::clamp(static_cast<int>(std::lround(match.sessionTopRpm)), 0, 99999);
+    const int best = std::clamp(static_cast<int>(std::lround(std::max(settings.bestTopSpeedKmh, match.sessionTopShotKmh))), 0, 999);
+
+    std::snprintf(buf, sizeof(buf), "TOP SPEED %d KM/H", top);
+    EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                    -0.25f, -0.006f, 0.003f, buf, 0.024f, kColTextAmber, TextAlign::Center, 20);
+    std::snprintf(buf, sizeof(buf), "MAX SPIN %d RPM", rpm);
+    EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                    0.25f, -0.006f, 0.003f, buf, 0.024f, kColTextWhite, TextAlign::Center, 20);
+    std::snprintf(buf, sizeof(buf), "BEST SERVE %d", srv);
+    EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                    -0.25f, -0.044f, 0.003f, buf, 0.020f, kColTextMuted, TextAlign::Center, 20);
+    std::snprintf(buf, sizeof(buf), "ALL-TIME %d KM/H", best);
+    EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                    0.25f, -0.044f, 0.003f, buf, 0.020f, kColTextMuted, TextAlign::Center, 20);
 }
 
 void VrUi::BuildScoreboard(
@@ -906,6 +1076,7 @@ void VrUi::BuildMenuPanel(
         addCellRect(kPlayResume, kColR, kRow4[3], kRowH4);
         addStepperRects(kPlayBallSpdDec, kPlayBallSpdInc, kColL, -0.178f, 0.048f);
         addCellRect(kPlaySlowMode, kColR, -0.178f, 0.048f);
+        addCellRect(kPlayInfiniteHero, kColL, -0.234f, 0.048f);
     } else if (activeTab_ == 1) {
         addCellRect(kPerfHz, kColL, kRow4[0], kRowH4);
         addCellRect(kPerfRes, kColR, kRow4[0], kRowH4);
@@ -915,6 +1086,7 @@ void VrUi::BuildMenuPanel(
         addCellRect(kPerfGpu, kColR, kRow4[2], kRowH4);
         addCellRect(kPerfColor, kColL, kRow4[3], kRowH4);
         addCellRect(kPerfResume, kColR, kRow4[3], kRowH4);
+        addCellRect(kPerfShotHud, kColL, -0.178f, 0.048f);
     } else if (activeTab_ == 2) {
         addCellRect(kStylePreset, kColL, kRow5[0], kRowH5);
         addCellRect(kStyleOutlines, kColR, kRow5[0], kRowH5);
@@ -1077,6 +1249,14 @@ void VrUi::BuildMenuPanel(
                 inOutSettings.animeOutlines = !inOutSettings.animeOutlines;
                 settingsChanged = true;
                 break;
+            case kPlayInfiniteHero:
+                inOutSettings.infiniteHero = !inOutSettings.infiniteHero;
+                settingsChanged = true;
+                break;
+            case kPerfShotHud:
+                inOutSettings.showShotHud = !inOutSettings.showShotHud;
+                settingsChanged = true;
+                break;
             case kStyleSpeedLines:
                 inOutSettings.animeSpeedLines = !inOutSettings.animeSpeedLines;
                 settingsChanged = true;
@@ -1195,7 +1375,17 @@ void VrUi::BuildMenuPanel(
                 settingsChanged = true;
                 break;
             case kPhysDualPaddle:
-                inOutSettings.dualPaddleMode = !inOutSettings.dualPaddleMode;
+                // Ciclo de 3 estados da mão livre (restaura o toggle de ONE CONTROLLER, perdido
+                // quando a celula foi substituida pelo 2-PADDLE): BALL -> PADDLE -> ONE CTRL -> BALL.
+                if (inOutSettings.oneControllerMode) {
+                    inOutSettings.oneControllerMode = false;
+                    inOutSettings.dualPaddleMode = false;
+                } else if (inOutSettings.dualPaddleMode) {
+                    inOutSettings.oneControllerMode = true;
+                    inOutSettings.dualPaddleMode = false;
+                } else {
+                    inOutSettings.dualPaddleMode = true;
+                }
                 settingsChanged = true;
                 break;
 
@@ -1292,7 +1482,7 @@ void VrUi::BuildMenuPanel(
                   kColL, kRow4[3], kColW, kRowH4, "RECENTER TABLE", 0.022f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
 
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPlayResume,
-                  kColR, kRow4[3], kColW, kRowH4, "RESUME PLAY", 0.022f, hoveredWidgetId_, kColBtnCta, kColBtnCtaHover);
+                  kColR, kRow4[3], kColW, kRowH4, "RESUME PLAY", 0.022f, hoveredWidgetId_, kColBtnCta, kColBtnCtaHover, kColCtaText);
 
         std::snprintf(lbl, sizeof(lbl), "SPD: %d%%",
                       static_cast<int>(std::lround(inOutSettings.ballSpeedScale * 100.0f)));
@@ -1305,6 +1495,12 @@ void VrUi::BuildMenuPanel(
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPlaySlowMode,
                   kColR, -0.178f, kColW, 0.048f, slowLbl, 0.020f, hoveredWidgetId_,
                   kColBtnIdle, kColBtnHover, kColTextCyan);
+
+        AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPlayInfiniteHero,
+                  kColL, -0.234f, kColW, 0.048f,
+                  inOutSettings.infiniteHero ? "ULT: INFINITE" : "ULT: NORMAL", 0.020f, hoveredWidgetId_,
+                  inOutSettings.infiniteHero ? kColBtnWarn : kColBtnIdle,
+                  inOutSettings.infiniteHero ? kColBtnWarnHover : kColBtnHover, kColTextAmber);
     } else if (activeTab_ == 1) {
         std::snprintf(lbl, sizeof(lbl), "HZ: %.0f", static_cast<double>(inOutSettings.refreshRateHz));
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPerfHz,
@@ -1336,7 +1532,12 @@ void VrUi::BuildMenuPanel(
                   kColL, kRow4[3], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
 
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPerfResume,
-                  kColR, kRow4[3], kColW, kRowH4, "RESUME PLAY", 0.022f, hoveredWidgetId_, kColBtnCta, kColBtnCtaHover);
+                  kColR, kRow4[3], kColW, kRowH4, "RESUME PLAY", 0.022f, hoveredWidgetId_, kColBtnCta, kColBtnCtaHover, kColCtaText);
+
+        // HUD km/h/RPM preso na visao: OFF deixa a gravacao limpa (overlay aplicado depois no PC)
+        std::snprintf(lbl, sizeof(lbl), "HUD KM/H: %s", inOutSettings.showShotHud ? "ON" : "OFF");
+        AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPerfShotHud,
+                  kColL, -0.178f, kColW, 0.048f, lbl, 0.020f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
     } else if (activeTab_ == 2) {
         std::snprintf(lbl, sizeof(lbl), "STYLE: %s", VisualPresetShortName(inOutSettings.visualPreset));
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kStylePreset,
@@ -1382,7 +1583,7 @@ void VrUi::BuildMenuPanel(
                    kColL, kRow5[4], kColW, kRowH5, lbl, 0.021f, hoveredWidgetId_);
 
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kStyleResume,
-                  kColR, kRow5[4], kColW, kRowH5, "RESUME PLAY", 0.021f, hoveredWidgetId_, kColBtnCta, kColBtnCtaHover);
+                  kColR, kRow5[4], kColW, kRowH5, "RESUME PLAY", 0.021f, hoveredWidgetId_, kColBtnCta, kColBtnCtaHover, kColCtaText);
     } else {
         std::snprintf(lbl, sizeof(lbl), "HAND: %s", (inOutSettings.dominantHand == Hand::Right) ? "RIGHT" : "LEFT");
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPaddleHand,
@@ -1396,11 +1597,14 @@ void VrUi::BuildMenuPanel(
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPaddleRubber,
                   kColL, kRow6[1], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_, kColBtnIdle, kColBtnHover);
 
-        std::snprintf(lbl, sizeof(lbl), "2-PADDLE: %s", inOutSettings.dualPaddleMode ? "ON" : "OFF");
+        const char* offhandLbl = inOutSettings.oneControllerMode
+            ? "ONE CONTROLLER"
+            : (inOutSettings.dualPaddleMode ? "OFFHAND: PADDLE" : "OFFHAND: BALL");
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPhysDualPaddle,
-                  kColR, kRow6[1], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_,
+                  kColR, kRow6[1], kColW, kRowH6, offhandLbl, 0.020f, hoveredWidgetId_,
                   kColBtnIdle, kColBtnHover,
-                  inOutSettings.dualPaddleMode ? kColTextCyan : kColTextWhite);
+                  (inOutSettings.dualPaddleMode || inOutSettings.oneControllerMode) ? kColTextCyan
+                                                                                    : kColTextWhite);
 
         std::snprintf(lbl, sizeof(lbl), "PITCH: %+d", static_cast<int>(std::lround(inOutSettings.gripPitchOffsetDeg)));
         AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPaddlePitchDec, kPaddlePitchInc,
@@ -1427,12 +1631,12 @@ void VrUi::BuildMenuPanel(
                    kColR, kRow6[4], kColW, kRowH6, lbl, 0.020f, hoveredWidgetId_);
 
         AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPaddleResume,
-                  0.0f, kRow6[5], kFullW, kRowH6, "RESUME PLAY", 0.021f, hoveredWidgetId_, kColBtnCta, kColBtnCtaHover);
+                  0.0f, kRow6[5], kFullW, kRowH6, "RESUME PLAY", 0.021f, hoveredWidgetId_, kColBtnCta, kColBtnCtaHover, kColCtaText);
     }
 
     // Footer status line
     EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
-                    0.0f, -0.255f, 0.004f, "PAUSED - AIM & TRIGGER", 0.020f, kColTextMuted, TextAlign::Center);
+                    0.0f, -0.291f, 0.004f, "PAUSED - AIM & TRIGGER", 0.018f, kColTextMuted, TextAlign::Center);
 
     // 5. Laser pointer line & panel hit reticle
     if (ptr.tracked) {
