@@ -264,8 +264,8 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
     glassXTapTimer_ = 0.0f;
     glassXHoldSec_ = -1.0f;
     glassPlacing_ = false;
-    for (auto& gs : glassShots_) {
-        gs.active = false;
+    for (auto& gb : glassBalls_) {
+        gb.active = false;
     }
     ballBreakCombo_ = 0;
 
@@ -1087,61 +1087,137 @@ void GameLogic::UpdateTargets(float dt, float tableH, const Vec3& hmdPosTable, c
     }
 }
 
-void GameLogic::UpdateGlassShots(float dt, float tableH, const Vec3& hmdPosTable, const GameSettings& s,
-                                 GameStepOutput& out) {
-    const float th = Clamp(tableH, 0.65f, 0.90f);
-    const float dragK = (0.5f * kAirDensity * kBallDragCoeff * kBallArea) / kBallMass;
-    constexpr int kSub = 4;
-    const float h = dt / static_cast<float>(kSub);
+void GameLogic::SpawnGlassBall(const Vec3& posTable, const Vec3& velTable, float gravityScale) {
+    GlassBall* slot = nullptr;
+    for (auto& gb : glassBalls_) {
+        if (!gb.active) { slot = &gb; break; }
+    }
+    if (!slot) {
+        // cheio: reaproveita a mais antiga (preferindo uma ja rebatida)
+        slot = &glassBalls_[0];
+        for (auto& gb : glassBalls_) {
+            const bool better = (gb.hit && !slot->hit) || (gb.hit == slot->hit && gb.age > slot->age);
+            if (better) slot = &gb;
+        }
+    }
+    slot->phys = Physics{};
+    slot->ball = BallState{};
+    slot->phys.ResetBall(slot->ball, posTable, velTable, {});
+    slot->ball.gravityScale = gravityScale;
+    slot->hit = false;
+    slot->age = 0.0f;
+    slot->hitAge = 0.0f;
+    slot->combo = 0;
+    slot->trailCount = 0;
+    slot->trailAccum = 0.0f;
+    slot->active = true;
+}
+
+uint32_t GameLogic::CountUnhitGlassBalls() const {
+    uint32_t n = 0;
+    for (const auto& gb : glassBalls_) {
+        if (gb.active && !gb.hit) n++;
+    }
+    return n;
+}
+
+void GameLogic::UpdateGlassBalls(float realDt, float serveDt, float tableH, const Vec3& hmdPosTable,
+                                 const GameSettings& s, GameStepOutput& out) {
     const Vec3 pad{kBallRadius, kBallRadius, kBallRadius};
-    for (auto& sh : glassShots_) {
-        if (!sh.active) {
+    for (auto& gb : glassBalls_) {
+        if (!gb.active) {
             continue;
         }
-        sh.age += dt;
-        for (int k = 0; k < kSub && sh.active; ++k) {
-            const Vec3 prev = sh.pos;
-            Vec3 acc{0.0f, -kGravity, 0.0f};
-            const float spd = Length(sh.vel);
-            if (spd > 1e-5f) {
-                acc -= (dragK * spd) * sh.vel;
-            }
-            acc += kMagnusBaseFactor * Cross(sh.spin, sh.vel);
-            sh.vel += acc * h;
-            sh.pos += sh.vel * h;
+        // Bola esperando a raquetada anda no tempo do saque (slow-mo); rebatida anda em tempo normal
+        const float stepDt = gb.hit ? realDt : serveDt;
+        gb.age += realDt;
+        if (gb.hit) gb.hitAge += realDt;
+        gb.ball.pierceNet = match_.heroTimeActive && gb.ball.onFire;
+        const Vec3 prevPos = gb.ball.pos;
+        const PhysicsStepResult res = gb.phys.StepFrame(
+            gb.ball, playerPaddlePrev_, playerPaddleCurr_, aiPaddlePrev_, aiPaddleCurr_, stepDt, s);
 
-            // Quique no tampo da mesa
-            if (sh.vel.y < 0.0f && sh.pos.y - kBallRadius <= th && prev.y - kBallRadius >= th - 0.01f &&
-                std::fabs(sh.pos.x) <= kTableHalfWidth && std::fabs(sh.pos.z) <= kTableHalfLength) {
-                sh.pos.y = th + kBallRadius;
-                sh.vel.y = -sh.vel.y * 0.85f;
-                AudioTrigger trig{};
-                trig.cue = AudioCueType::TableBounce;
-                trig.intensity = Clamp(std::fabs(sh.vel.y) / 7.0f, 0.12f, 1.0f);
-                trig.pan = ComputeSpatialPan(sh.pos, hmdPosTable);
-                trig.distanceM = ComputeSpatialDistance(sh.pos, hmdPosTable);
-                PushAudio(out, trig);
+        bool killed = false;
+        for (uint32_t e = 0; e < res.eventCount && !killed; ++e) {
+            const PhysicsEvent& ev = res.events[e];
+            AudioTrigger trig{};
+            trig.pan = ComputeSpatialPan(ev.worldPosTable, hmdPosTable);
+            trig.distanceM = ComputeSpatialDistance(ev.worldPosTable, hmdPosTable);
+            switch (ev.type) {
+                case PhysicsEventType::PaddleHitPlayer: {
+                    const bool firstHit = !gb.hit;
+                    gb.hit = true;
+                    gb.hitAge = 0.0f;
+                    gb.combo = 0;
+                    if (match_.heroTimeActive) {
+                        gb.ball.vel *= 1.32f;
+                        gb.ball.spinRadPerSec *= 1.25f;
+                        gb.ball.onFire = true;
+                        gb.ball.fireIntensity = 1.0f;
+                        speedLinesIntensity_ = std::max(speedLinesIntensity_, 0.85f);
+                    } else {
+                        match_.heroCharge = std::min(1.0f, match_.heroCharge + 0.10f + 0.06f * ev.sweetSpot);
+                    }
+                    match_.slowMoCharge = std::min(1.0f, match_.slowMoCharge + 0.05f);
+                    trig.cue = (ev.impactSpeed > 9.0f) ? AudioCueType::SmashImpact : AudioCueType::PaddleHit;
+                    trig.intensity = Clamp(ev.impactSpeed / 12.0f, 0.2f, 1.0f);
+                    trig.sweetSpot = ev.sweetSpot;
+                    PushAudio(out, trig);
+                    HapticPulse hp{};
+                    hp.hand = s.dominantHand;
+                    hp.amplitude = Clamp(0.35f + ev.impactSpeed / 20.0f, 0.35f, 1.0f);
+                    hp.durationSec = 0.025f;
+                    hp.frequencyHz = 180.0f;
+                    PushHaptic(out, hp);
+                    // HUD km/h + RPM e recordes da sessao
+                    const float kmh = Clamp(Length(gb.ball.vel) * 3.6f, 0.0f, 999.0f);
+                    const float rpm = std::isfinite(ev.spinRpm) ? Clamp(std::fabs(ev.spinRpm), 0.0f, 99999.0f) : 0.0f;
+                    myLastShotKmh_ = kmh;
+                    myLastShotRpm_ = rpm;
+                    myLastSpin_ = ClassifyBallSpin(gb.ball.spinRadPerSec, gb.ball.vel);
+                    match_.lastSpinClass = myLastSpin_;
+                    myLastShotWasServe_ = false;
+                    myShotSerial_++;
+                    sessionShots_++;
+                    sessionTopShotKmh_ = std::max(sessionTopShotKmh_, kmh);
+                    sessionTopRpm_ = std::max(sessionTopRpm_, rpm);
+                    match_.lastShotKmh = kmh;
+                    match_.topSpeedKmh = std::max(match_.topSpeedKmh, kmh);
+                    match_.lastShotRpm = rpm;
+                    (void)firstHit;
+                    break;
+                }
+                case PhysicsEventType::TableBouncePlayer:
+                case PhysicsEventType::TableBounceAi:
+                    trig.cue = AudioCueType::TableBounce;
+                    trig.intensity = Clamp(ev.impactSpeed / 7.0f, 0.12f, 1.0f);
+                    PushAudio(out, trig);
+                    break;
+                case PhysicsEventType::NetHit:
+                case PhysicsEventType::NetPierce:
+                    trig.cue = AudioCueType::NetClip;
+                    trig.intensity = 0.5f;
+                    PushAudio(out, trig);
+                    break;
+                case PhysicsEventType::FloorHit:
+                    trig.cue = AudioCueType::FloorBounce;
+                    trig.intensity = Clamp(ev.impactSpeed / 6.0f, 0.15f, 0.9f);
+                    PushAudio(out, trig);
+                    killed = true;
+                    break;
+                default:
+                    break;
             }
-            // Rede: bate e cai (bola em chamas com Hero Time atravessa)
-            if (!sh.onFire && ((prev.z > 0.0f) != (sh.pos.z > 0.0f)) &&
-                sh.pos.y <= th + kNetHeight + kBallRadius && sh.pos.y >= th &&
-                std::fabs(sh.pos.x) <= kTableHalfWidth + 0.15f) {
-                sh.pos.z = (prev.z > 0.0f) ? kBallRadius : -kBallRadius;
-                sh.vel = {sh.vel.x * 0.3f, sh.vel.y * 0.3f, -sh.vel.z * 0.15f};
-                AudioTrigger trig{};
-                trig.cue = AudioCueType::NetClip;
-                trig.intensity = 0.5f;
-                trig.pan = ComputeSpatialPan(sh.pos, hmdPosTable);
-                trig.distanceM = ComputeSpatialDistance(sh.pos, hmdPosTable);
-                PushAudio(out, trig);
-            }
-            // Alvos
+        }
+
+        // Alvos (qualquer bola que passar quebra; combo por bola)
+        if (!killed) {
             for (uint32_t i = 0; i < kMaxBreakableTargets; ++i) {
                 const BreakableTarget& tgt = targetsTable_[i];
                 if (!tgt.active) {
                     continue;
                 }
-                if (SegmentIntersectsAABB(prev, sh.pos, tgt.posStage - tgt.halfExtents - pad,
+                if (SegmentIntersectsAABB(prevPos, gb.ball.pos, tgt.posStage - tgt.halfExtents - pad,
                                           tgt.posStage + tgt.halfExtents + pad)) {
                     float damp = 0.80f;
                     switch (tgt.kind) {
@@ -1152,21 +1228,33 @@ void GameLogic::UpdateGlassShots(float dt, float tableH, const Vec3& hmdPosTable
                         case TargetKind::LightBulb:  damp = 0.90f; break;
                         default: break;
                     }
-                    sh.combo++;
-                    ballBreakCombo_ = sh.combo;
-                    const bool cleared = BreakTarget(i, sh.vel, hmdPosTable, tableH, s, out, false);
-                    sh.vel *= damp;
+                    gb.combo++;
+                    ballBreakCombo_ = gb.combo;
+                    const bool cleared = BreakTarget(i, gb.ball.vel, hmdPosTable, tableH, s, out, false);
+                    gb.ball.vel *= damp;
                     if (cleared) {
                         break;
                     }
                 }
             }
-            if (sh.pos.y <= kBallRadius || std::fabs(sh.pos.x) > 3.2f || std::fabs(sh.pos.z) > 4.0f) {
-                sh.active = false;
-            }
         }
-        if (sh.age > 2.5f) {
-            sh.active = false;
+
+        // Rastro: guarda posicoes recentes (~1 a cada 1/90 s) para a bola rapida nao "sumir"
+        gb.trailAccum += realDt;
+        if (gb.trailAccum >= 1.0f / 90.0f) {
+            gb.trailAccum = 0.0f;
+            for (uint32_t k = SceneRenderState::kGlassTrail - 1; k > 0; --k) {
+                gb.trail[k] = gb.trail[k - 1];
+            }
+            gb.trail[0] = gb.ball.pos;
+            gb.trailCount = std::min<uint32_t>(gb.trailCount + 1, SceneRenderState::kGlassTrail);
+        }
+
+        const bool outOfRoom = std::fabs(gb.ball.pos.x) > 3.2f || std::fabs(gb.ball.pos.z) > 4.0f ||
+                               gb.ball.pos.y < -0.5f;
+        const bool expired = gb.hit ? (gb.hitAge > 3.0f) : (gb.age > 12.0f);
+        if (killed || outOfRoom || expired || !gb.ball.active) {
+            gb.active = false;
         }
     }
 }
@@ -2282,7 +2370,8 @@ void GameLogic::Update(
         // (o mesmo gatilho que lanca o saque nao desliga a ult enquanto a bola esta na mao)
         const bool heroToggleAllowed = !uiBlocksGameplay && domHand.triggerJustPressed &&
                                        !(ball_.active && ball_.heldForServe) &&
-                                       match_.phase != RallyPhase::WaitingForServe;
+                                       (match_.phase != RallyPhase::WaitingForServe ||
+                                        match_.mode == GameMode::TargetSmash);
         bool heroJustToggledOff = false;
         if (settings.infiniteHero) {
             match_.heroCharge = 1.0f;
@@ -2393,22 +2482,12 @@ void GameLogic::Update(
                         }
                     } else {
                         if (!glassPlacing_ && lockHand.tracked) {
-                            // TOQUE rapido = "metralhadora de bolas": joga uma bola nova para cima a partir
-                            // da mao (X, X, X...). A bola ainda nao rebatida e trocada pela nova.
+                            // TOQUE rapido = "metralhadora de bolas": cada X joga uma bola NOVA para cima a
+                            // partir da mao. As anteriores continuam no ar (sem limite de 1 bola).
                             const float tossH = 0.30f; // sobe ~30 cm acima da mao
                             const float vy = std::sqrt(2.0f * kGravity * gScale * tossH);
                             const Vec3 handVel = tableTransform_.StageToTableDir(lockHand.linearVel) * 0.35f;
-                            physics_.ResetBall(ball_, handBallPos, Vec3{handVel.x, vy + std::max(0.0f, handVel.y), handVel.z}, {});
-                            ball_.gravityScale = gScale;
-                            ExtinguishBallFire(ball_);
-                            gFireEmberAccum = 0.0f;
-                            ClearTrail();
-                            match_.phase = RallyPhase::ServeToss;
-                            match_.lastHitter = MatchSide::Player;
-                            match_.netTouchedOnServe = false;
-                            match_.bouncesOnCurrentSide = 0;
-                            glassBallAirSec_ = 0.0f;
-                            ballBreakCombo_ = 0;
+                            SpawnGlassBall(handBallPos, Vec3{handVel.x, vy + std::max(0.0f, handVel.y), handVel.z}, gScale);
                             glassFeedTimer_ = 0.6f; // infinito: da tempo de bater a bola lancada antes da proxima
                             pulse(0.22f, 0.015f, 140.0f);
                         } else if (glassPlacing_ && lockHand.tracked) {
@@ -2419,17 +2498,9 @@ void GameLogic::Update(
                             if (tv > 8.0f) {
                                 throwVel *= 8.0f / tv;
                             }
-                            physics_.ResetBall(ball_, handBallPos, throwVel, {});
-                            ball_.gravityScale = gScale;
-                            ExtinguishBallFire(ball_);
-                            gFireEmberAccum = 0.0f;
-                            ClearTrail();
-                            match_.phase = RallyPhase::ServeToss;
-                            match_.lastHitter = MatchSide::Player;
-                            match_.netTouchedOnServe = false;
-                            match_.bouncesOnCurrentSide = 0;
-                            glassBallAirSec_ = 0.0f;
-                            ballBreakCombo_ = 0;
+                            SpawnGlassBall(handBallPos, throwVel, gScale);
+                            ball_.active = false;
+                            ball_.heldForServe = false;
                             glassDropAnchorLast_ = handBallPos;
                             // o lugar onde soltou vira o ponto de queda das bolas infinitas
                             glassDropLocked_ = true;
@@ -2444,7 +2515,7 @@ void GameLogic::Update(
                     }
                 }
                 if (glassPlacing_) {
-                    // Bola presa na mao (a anterior some), alimentador pausado
+                    // Bola presa na mao (as que ja estao no ar continuam), alimentador pausado
                     ball_.pos = handBallPos;
                     ball_.vel = {};
                     ball_.spinRadPerSec = {};
@@ -2500,25 +2571,18 @@ void GameLogic::Update(
                     // Bola infinita: cai sozinha do ponto de queda (ao lado da mao dominante ou travado com X)
                     ball_.active = false;
                     ball_.heldForServe = false;
-                    glassFeedTimer_ -= dt;
+                    // proxima bola cai quando nao ha nenhuma esperando raquetada
+                    if (CountUnhitGlassBalls() == 0) {
+                        glassFeedTimer_ -= dt;
+                    }
                     if (glassFeedTimer_ <= 0.0f) {
                         const Vec3 drop = ComputeGlassDropPoint(hmdPosTable, tableH, settings);
                         glassDropAnchorLast_ = drop;
                         // Queda flutuante (so a bola; o resto do jogo segue em tempo normal)
                         const float gScale = (settings.glassDropSpeed == 0) ? 0.40f
                                            : (settings.glassDropSpeed == 1) ? 0.22f : 1.0f;
-                        physics_.ResetBall(ball_, drop, Vec3{0.0f, 0.9f * std::sqrt(gScale), 0.0f}, {});
-                        ball_.gravityScale = gScale;
-                        ExtinguishBallFire(ball_);
-                        gFireEmberAccum = 0.0f;
-                        ClearTrail();
-                        match_.phase = RallyPhase::ServeToss;
-                        match_.lastHitter = MatchSide::Player;
-                        match_.netTouchedOnServe = false;
-                        match_.bouncesOnCurrentSide = 0;
-                        glassBallAirSec_ = 0.0f;
-                        ballBreakCombo_ = 0;
-                        glassFeedTimer_ = 0.10f;
+                        SpawnGlassBall(drop, Vec3{0.0f, 0.9f * std::sqrt(gScale), 0.0f}, gScale);
+                        glassFeedTimer_ = 0.15f;
                     }
                 } else if (match_.server == MatchSide::Player ||
                            match_.mode == GameMode::EndlessRally ||
@@ -2695,34 +2759,6 @@ void GameLogic::Update(
                 }
             }
 
-            // BREAK GLASS: bola rebatida vira um "tiro" independente (voa em tempo normal ate os alvos)
-            // e a bola principal fica livre na hora para o proximo X / proxima queda - metralhadora de bolas
-            if (match_.mode == GameMode::TargetSmash && ball_.active && !ball_.heldForServe &&
-                match_.phase == RallyPhase::InRally) {
-                GlassShot* slot = &glassShots_[0];
-                for (auto& gs : glassShots_) {
-                    if (!gs.active) { slot = &gs; break; }
-                    if (gs.age > slot->age) slot = &gs; // todos ocupados: reaproveita o mais antigo
-                }
-                slot->pos = ball_.pos;
-                slot->vel = ball_.vel;
-                slot->spin = ball_.spinRadPerSec;
-                slot->age = 0.0f;
-                slot->combo = ballBreakCombo_;
-                slot->onFire = ball_.onFire && match_.heroTimeActive;
-                slot->active = true;
-                ball_.active = false;
-                ball_.heldForServe = false;
-                ExtinguishBallFire(ball_);
-                gFireEmberAccum = 0.0f;
-                ClearTrail();
-                match_.phase = RallyPhase::WaitingForServe;
-                glassFeedTimer_ = std::max(glassFeedTimer_, 0.12f);
-            }
-            if (match_.mode == GameMode::TargetSmash && !uiBlocksGameplay) {
-                UpdateGlassShots(dt * ballSpd, tableH, hmdPosTable, settings, outAudioHaptics);
-            }
-
             // BREAK GLASS: nao espera a bola morrer sozinha - depois da tacada (ou se ninguem rebater)
             // encerra rapido e a proxima ja cai
             if (match_.mode == GameMode::TargetSmash && ball_.active && !ball_.heldForServe) {
@@ -2744,6 +2780,14 @@ void GameLogic::Update(
                     AwardPoint(winner, (winner == MatchSide::Player) ? "POINT PLAYER!" : "OUT OF BOUNDS", settings, outAudioHaptics);
                 }
             }
+        }
+
+        // BREAK GLASS: varias bolas independentes no ar. A que ainda espera a raquetada anda no
+        // tempo do saque (slow-mo se ligado); depois de rebatida voa em tempo normal.
+        if (match_.mode == GameMode::TargetSmash && !uiBlocksGameplay) {
+            const float realBallDt = dt * ballSpd;
+            const float serveBallDt = slowMoToggled_ ? dt * 0.28f * std::min(ballSpd, 1.0f) : realBallDt;
+            UpdateGlassBalls(realBallDt, serveBallDt, tableH, hmdPosTable, settings, outAudioHaptics);
         }
 
         if (!ball_.active || ball_.heldForServe) {
@@ -3066,12 +3110,21 @@ void GameLogic::Update(
         }
     }
     outScene.hideOpponent = (match_.mode == GameMode::TargetSmash);
-    outScene.glassShotCount = 0;
+    outScene.glassBallCount = 0;
     if (match_.mode == GameMode::TargetSmash) {
-        for (const auto& gs : glassShots_) {
-            if (gs.active && outScene.glassShotCount < SceneRenderState::kMaxGlassShots) {
-                const Vec3 p = tableTransform_.TableToStage(gs.pos);
-                outScene.glassShots[outScene.glassShotCount++] = {p.x, p.y, p.z, gs.onFire ? 2.0f : 1.0f};
+        for (const auto& gb : glassBalls_) {
+            if (!gb.active || outScene.glassBallCount >= SceneRenderState::kMaxGlassBalls) {
+                continue;
+            }
+            SceneRenderState::GlassBallVis& v = outScene.glassBalls[outScene.glassBallCount++];
+            v.ball = gb.ball;
+            v.ball.pos = tableTransform_.TableToStage(gb.ball.pos);
+            v.ball.vel = tableTransform_.TableToStageDir(gb.ball.vel);
+            v.ball.spinRadPerSec = tableTransform_.TableToStageDir(gb.ball.spinRadPerSec);
+            v.hit = gb.hit;
+            v.trailCount = gb.trailCount;
+            for (uint32_t k = 0; k < gb.trailCount; ++k) {
+                v.trail[k] = tableTransform_.TableToStage(gb.trail[k]);
             }
         }
     }

@@ -775,10 +775,18 @@ struct SceneRenderState {
     std::array<BreakableTarget, kMaxBreakableTargets> targets{};
     std::array<ShatterShard, kMaxShatterShards> shards{};
     bool hideOpponent = false;
-    // BREAK GLASS: bolas ja rebatidas que continuam voando (xyz stage, w = 1 normal / 2 em chamas)
-    static constexpr uint32_t kMaxGlassShots = 8;
-    Vec4 glassShots[kMaxGlassShots]{};
-    uint32_t glassShotCount = 0;
+    // BREAK GLASS: varias bolas no ar ao mesmo tempo (lancadas com X ou caindo no infinito),
+    // cada uma com fisica propria. Coordenadas em stage.
+    static constexpr uint32_t kMaxGlassBalls = 16;
+    static constexpr uint32_t kGlassTrail = 7;
+    struct GlassBallVis {
+        BallState ball{};             // pos/vel/spin/visualRot/onFire (stage)
+        bool hit = false;             // ja rebatida (tempo normal) ou ainda esperando a raquetada (slow-mo)
+        Vec3 trail[kGlassTrail]{};    // posicoes recentes (mais nova primeiro) para o rastro
+        uint32_t trailCount = 0;
+    };
+    GlassBallVis glassBalls[kMaxGlassBalls]{};
+    uint32_t glassBallCount = 0;
     Vec4 glassDropAnchor{};      // BREAK GLASS: ponto de queda das bolas (xyz stage, w=1 quando travado pelo jogador)
 
     bool animeOutlines = true;
