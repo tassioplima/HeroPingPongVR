@@ -238,7 +238,8 @@ void FuzzPaddle(int count) {
 // ---------------------------------------------------------------------------
 struct ReturnStats { int attempts = 0; int returned = 0; int hits = 0; float maxPaddleJumpPerFrame = 0.0f; float maxPaddleAccel = 0.0f; };
 
-ReturnStats RunAiBalance(OpponentId id, float minKmh, float maxKmh, int count, uint32_t seed, float frameDt) {
+ReturnStats RunAiBalance(OpponentId id, float minKmh, float maxKmh, int count, uint32_t seed, float frameDt,
+                         bool anime = false) {
     Rng rng(seed);
     ReturnStats st{};
     GameSettings s{};
@@ -259,13 +260,15 @@ ReturnStats RunAiBalance(OpponentId id, float minKmh, float maxKmh, int count, u
         const float T = Length(d) / horiz;
         Vec3 v = d * (1.0f / T);
         v.y = (land.y - start.y + 0.5f * kGravity * T * T) / T;
-        const Vec3 spin{rng.R(-250.0f, 250.0f), rng.R(-120.0f, 120.0f), 0.0f};
+        const float spinK = anime ? 2.0f : 1.0f; // HERO MODE: spin bem mais forte
+        const Vec3 spin{rng.R(-250.0f, 250.0f) * spinK, rng.R(-120.0f, 120.0f) * spinK, 0.0f};
         {
             // Pre-simulacao sem raquetes: corrige vy ate o primeiro quique cair no lado da IA
             for (int it = 0; it < 12; ++it) {
                 Physics pre;
                 BallState b{};
                 pre.ResetBall(b, start, v, spin);
+                b.animePhysics = anime;
                 const PaddleState far = FarPaddle(6.0f);
                 int verdict = 0; // 1=ok, -1=curto/rede, 2=longo
                 for (int f = 0; f < 300 && verdict == 0; ++f) {
@@ -285,8 +288,9 @@ ReturnStats RunAiBalance(OpponentId id, float minKmh, float maxKmh, int count, u
         Physics phys;
         BallState ball{};
         phys.ResetBall(ball, start, v, spin);
+        ball.animePhysics = anime;
         MatchState m{};
-        m.mode = GameMode::Match;
+        m.mode = anime ? GameMode::HeroMode : GameMode::Match;
         m.opponent = id;
         m.phase = RallyPhase::InRally;
         m.lastHitter = MatchSide::Player;
@@ -319,6 +323,7 @@ ReturnStats RunAiBalance(OpponentId id, float minKmh, float maxKmh, int count, u
                 if (!aiHit) {
                     if (t == PhysicsEventType::PaddleHitAi) {
                         aiHit = true;
+                        ball.animePhysics = false; // bola da IA: fisica real (como no jogo)
                         m.lastHitter = MatchSide::Ai;
                         m.bouncesOnCurrentSide = 0;
                         m.currentRally++;
@@ -365,6 +370,10 @@ void AiBalance() {
         CHECK(pct(a) >= 25.0f, "%s: returns only %.1f%% of slow balls (too weak)", names[i], pct(a));
         CHECK(pct(c) <= 60.0f || c.attempts < 20, "%s: returns %.1f%% of fast balls (superhuman)", names[i], pct(c));
         CHECK(a.maxPaddleAccel < 1200.0f, "%s: AI paddle acceleration %.0f m/s^2 (snapping)", names[i], a.maxPaddleAccel);
+        const ReturnStats hero = RunAiBalance(ids[i], 25.0f, 60.0f, 150, 4000u + i, 1.0f / 90.0f, true);
+        std::printf("[ai] %-6s  HERO MODE anime shots 25-60 km/h: %5.1f%% returned (%d legal)\n", names[i], pct(hero), hero.attempts);
+        CHECK(hero.attempts >= 40, "%s: too few legal hero shots (%d)", names[i], hero.attempts);
+        CHECK(pct(hero) >= 8.0f, "%s: AI can't return any HERO MODE ball (%.1f%%)", names[i], pct(hero));
         CHECK(std::fabs(pct(a) - pct(d)) <= 15.0f, "%s: frame-rate dependent return rate (90Hz %.1f vs 72Hz %.1f)",
               names[i], pct(a), pct(d));
         // Sem teleporte: no maximo ~ (velocidade max de swing * 1.15) por frame
@@ -623,7 +632,7 @@ void BreakGlassFeederChecks() {
 // Fim de set / fim de partida: regras (11 pontos, 2 de vantagem, melhor de 1/3/5) e NUNCA travar
 void MatchFlowChecks() {
     const float dt = 1.0f / 90.0f;
-    const GameMode ruleModes[2] = {GameMode::Match, GameMode::SuperhotTime};
+    const GameMode ruleModes[3] = {GameMode::Match, GameMode::SuperhotTime, GameMode::HeroMode};
     for (GameMode mode : ruleModes) {
         for (uint8_t sets = 1; sets <= 3; ++sets) {
             GameSettings s{};
@@ -651,6 +660,18 @@ void MatchFlowChecks() {
             award(MatchSide::Player);
             CHECK(m.playerSets == 1 && (sets == 1 || (m.playerScore == 0 && m.aiScore == 0)),
                   "12-10 must close the set (sets %u, %u-%u)", m.playerSets, m.playerScore, m.aiScore);
+            // Cartao grande: SET GANHO (ou VITORIA no melhor de 1) com o placar do set
+            CHECK(m.matchCard == (sets == 1 ? 3 : 1), "set end card missing (card %u)", m.matchCard);
+            CHECK(std::string(m.matchCardLine1).find("12-10") != std::string::npos, "card line '%s' lacks 12-10", m.matchCardLine1);
+            if (sets > 1) {
+                CHECK(std::string(m.matchCardLine2).find("NEXT: SET 2") != std::string::npos, "card line2 '%s' lacks next set",
+                      m.matchCardLine2);
+                // aviso de SET/MATCH POINT: IA com 10-0
+                for (int k = 0; k < 10; ++k) award(MatchSide::Ai);
+                // jogador ja tem 1 set: para a IA e SET POINT (ainda nao e match point)
+                CHECK(m.pointAlert == 3, "point alert %u at 0-10 (sets %u)", m.pointAlert, sets);
+                award(MatchSide::Ai); // IA fecha esse set 11-0
+            }
             // Proximo(s) set(s): IA vence 11-0 cada um
             int setsPlayed = 1;
             while (m.phase != RallyPhase::MatchOver && setsPlayed < 8) {
@@ -673,12 +694,14 @@ void MatchFlowChecks() {
             } else {
                 CHECK(m.aiSets == sets, "bo%u: AI should have %u sets (has %u)", sets * 2 - 1, sets, m.aiSets);
             }
+            CHECK(m.matchCard == 3 || m.matchCard == 4, "match over card missing (%u)", m.matchCard);
             // NAO TRAVA: depois do placar final, comeca uma partida nova sozinha
             step(static_cast<int>(5.5f / dt));
             CHECK(m.phase != RallyPhase::MatchOver, "mode %d bo%u: stuck on MATCH OVER", static_cast<int>(mode), sets * 2 - 1);
             CHECK(m.playerScore == 0 && m.aiScore == 0 && m.playerSets == 0 && m.aiSets == 0,
                   "new match did not reset score (%u-%u, sets %u-%u)", m.playerScore, m.aiScore, m.playerSets, m.aiSets);
             CHECK(scene.ballStage.active, "new match: ball did not come back");
+            CHECK(m.matchCard == 0, "card still up after new match");
         }
     }
 
@@ -708,10 +731,10 @@ void MatchFlowChecks() {
 
     // Jogo REAL sem DebugAward: jogador so lanca o saque e nunca rebate; IA fecha os sets 11-0.
     // O jogo nunca pode ficar parado na mesma fase por muito tempo, em nenhum modo.
-    const GameMode all[6] = {GameMode::Match, GameMode::SuperhotTime, GameMode::EndlessRally,
+    const GameMode all[7] = {GameMode::HeroMode, GameMode::Match, GameMode::SuperhotTime, GameMode::EndlessRally,
                              GameMode::TrainingMachine, GameMode::SmashPractice, GameMode::ServeBot};
-    const char* names[6] = {"Match", "Superhot", "Rally", "Training", "Attack", "ServeBot"};
-    for (int mi = 0; mi < 6; ++mi) {
+    const char* names[7] = {"Hero", "Match", "Superhot", "Rally", "Training", "Attack", "ServeBot"};
+    for (int mi = 0; mi < 7; ++mi) {
         GameSettings s{};
         s.gameMode = all[mi];
         s.setsToWin = 1;
@@ -735,7 +758,7 @@ void MatchFlowChecks() {
             const bool held = scene.ballStage.active && scene.ballStage.heldForServe;
             in.hands[0].primaryBtnJustPressed = held && (f % 45 == 0); // X (mao livre) lanca o saque
             // a cada ~1.2 s a IA ganha o rally (regras reais de ponto/set/partida, sem reset manual)
-            if (mi < 2 && f % 108 == 107 && m.phase != RallyPhase::PointOver && m.phase != RallyPhase::MatchOver) {
+            if (mi < 3 && f % 108 == 107 && m.phase != RallyPhase::PointOver && m.phase != RallyPhase::MatchOver) {
                 g.DebugAwardPoint(MatchSide::Ai, s);
             }
             g.Update(in, s, false, scene, m, out);
@@ -750,11 +773,81 @@ void MatchFlowChecks() {
         std::printf("[match-flow] %-9s 240 s: longest same phase %.1f s, matches ended %d, points after restart %d, score %u-%u sets %u-%u\n",
                     names[mi], longest, matchesEnded, pointsAfterRestart, m.playerScore, m.aiScore, m.playerSets, m.aiSets);
         CHECK(longest < 12.0f, "%s: game stuck %.1f s in one phase", names[mi], longest);
-        if (all[mi] == GameMode::Match || all[mi] == GameMode::SuperhotTime) {
+        if (mi < 3) {
             CHECK(matchesEnded >= 2, "%s: only %d matches ended in 240 s", names[mi], matchesEnded);
             CHECK(pointsAfterRestart >= 3, "%s: no points played after the match ended (%d)", names[mi], pointsAfterRestart);
         }
     }
+}
+
+// HERO MODE: fisica anime - backspin volta, sidespin chuta de lado, curva maior; bola normal nao muda
+void HeroPhysicsChecks() {
+    GameSettings s{};
+    s.tableHeight = kDefaultTableHeight;
+    const float h = s.tableHeight;
+    const float dt = 1.0f / 90.0f;
+    const PaddleState farP = FarPaddle(6.0f);
+    const PaddleState farA = FarPaddle(-6.0f);
+    // Bola do jogador indo para o lado da IA (-z), descendo sobre a mesa da IA
+    auto firstBounceThen = [&](bool anime, const Vec3& spin, Vec3& velAfter, float& kick) {
+        Physics phys;
+        BallState b{};
+        phys.ResetBall(b, {0.0f, h + 0.10f, -0.30f}, {0.0f, -2.5f, -3.5f}, spin);
+        b.animePhysics = anime;
+        kick = 0.0f;
+        for (int f = 0; f < 120; ++f) {
+            const PhysicsStepResult r = phys.StepFrame(b, farP, farP, farA, farA, dt, s);
+            for (uint32_t e = 0; e < r.eventCount; ++e) {
+                if (r.events[e].type == PhysicsEventType::TableBounceAi) {
+                    kick = r.events[e].animeKick;
+                    velAfter = b.vel;
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    Vec3 vN{}, vA{};
+    float kN = 0.0f, kA = 0.0f;
+    // backspin para bola indo em -z: spin.x > 0
+    const bool okN = firstBounceThen(false, {600.0f, 0.0f, 0.0f}, vN, kN);
+    const bool okA = firstBounceThen(true, {600.0f, 0.0f, 0.0f}, vA, kA);
+    std::printf("[hero] backspin bounce: real vz=%.2f  anime vz=%.2f kick=%.2f\n", vN.z, vA.z, kA);
+    CHECK(okN && okA, "hero: ball did not bounce");
+    CHECK(vN.z < 0.0f, "real physics: backspin ball should still go forward (vz %.2f)", vN.z);
+    CHECK(vA.z > 0.3f, "HERO MODE: heavy backspin must come BACK after the bounce (vz %.2f)", vA.z);
+    CHECK(kN == 0.0f && kA > 1.5f, "anime kick only in hero physics (%.2f / %.2f)", kN, kA);
+    // sidespin: chute lateral forte
+    Vec3 sN{}, sA{};
+    firstBounceThen(false, {0.0f, 500.0f, 0.0f}, sN, kN);
+    firstBounceThen(true, {0.0f, 500.0f, 0.0f}, sA, kA);
+    std::printf("[hero] sidespin bounce: real vx=%.2f  anime vx=%.2f\n", sN.x, sA.x);
+    CHECK(std::fabs(sA.x) > std::fabs(sN.x) + 2.0f, "HERO MODE: sidespin must kick sideways hard (%.2f vs %.2f)", sA.x, sN.x);
+    // curva no ar (Magnus) maior
+    auto lateralAfter = [&](bool anime) {
+        Physics phys;
+        BallState b{};
+        phys.ResetBall(b, {0.0f, h + 0.60f, 1.2f}, {0.0f, 1.0f, -6.0f}, {0.0f, 400.0f, 0.0f});
+        b.animePhysics = anime;
+        for (int f = 0; f < 30; ++f) phys.StepFrame(b, farP, farP, farA, farA, dt, s);
+        return std::fabs(b.pos.x);
+    };
+    const float curveN = lateralAfter(false), curveA = lateralAfter(true);
+    std::printf("[hero] air curve after 0.33 s: real %.3f m  anime %.3f m\n", curveN, curveA);
+    CHECK(curveA > curveN * 2.0f, "HERO MODE: Magnus curve not exaggerated (%.3f vs %.3f)", curveA, curveN);
+
+    // Partida HERO MODE: so a bola do jogador fica anime; AI devolve normalmente (sem travar)
+    GameSettings gs{};
+    gs.gameMode = GameMode::HeroMode;
+    GameLogic g;
+    g.Initialize(gs);
+    SceneRenderState scene{};
+    MatchState m{};
+    GameStepOutput out{};
+    FrameInput in = Idle(dt);
+    for (int f = 0; f < 10; ++f) g.Update(in, gs, false, scene, m, out);
+    CHECK(m.mode == GameMode::HeroMode, "hero mode not selected");
+    CHECK(std::string(m.statusBanner).find("HERO MODE") != std::string::npos, "hero mode banner '%s'", m.statusBanner);
 }
 
 void SoftLockMachineModes() {
@@ -893,6 +986,13 @@ void RewindKeepsWonPoint() {
     for (int k = 0; k < 500 && g.IsRewindPlaying(); ++k) step(1);
     CHECK(g.IsRewindFrozen(), "keep-point: ball not frozen after rewind");
     CHECK(m.playerScore == 1 && m.aiScore == 0, "keep-point: rewind took my point away (%u-%u)", m.playerScore, m.aiScore);
+    // Gatilho direito com o tempo congelado liga o HERO TIME (bola de fogo)
+    s.infiniteHero = true;
+    in.hands[1].triggerJustPressed = true;
+    step(1);
+    in.hands[1].triggerJustPressed = false;
+    CHECK(g.IsRewindFrozen() && m.heroTimeActive, "keep-point: right trigger did not start HERO TIME while frozen");
+    s.infiniteHero = false;
     // solta o tempo: camera lenta
     step(40);
     in.hands[0].squeeze = 0.9f;
@@ -900,6 +1000,10 @@ void RewindKeepsWonPoint() {
     in.hands[0].squeeze = 0.0f;
     CHECK(!g.IsRewindFrozen(), "keep-point: grip did not release");
     CHECK(m.slowMoActive, "keep-point: time did not resume in slow motion");
+    // HERO TIME conta em "tempo de jogo": no slow-mo dura bem mais que 5.5 s reais
+    step(static_cast<int>(1.5f / dt));
+    CHECK(m.heroTimeActive && m.heroTimeLeftSec > 4.6f, "hero time drained in real time during slow-mo (%.2f s left)",
+          m.heroTimeLeftSec);
     // "erro" no rally repetido: a IA ganha esse rally, mas o placar fica como antes do rewind
     g.DebugAwardPoint(MatchSide::Ai, s);
     step(1);
@@ -1037,6 +1141,7 @@ int main() {
     SoftLockToss(GameMode::Match, "Match");
     BreakGlassFeederChecks();
     MatchFlowChecks();
+    HeroPhysicsChecks();
     SoftLockMachineModes();
     NanInputRobustness();
     RewindChecks();

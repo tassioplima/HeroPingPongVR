@@ -185,6 +185,7 @@ const char* GameModeShortName(GameMode mode) {
         case GameMode::ServeBot:        return "SERVE BOT";
         case GameMode::TargetSmash:     return "BREAK GLASS";
         case GameMode::SuperhotTime:    return "SUPERHOT";
+        case GameMode::HeroMode:        return "HERO MODE";
     }
     return "MATCH";
 }
@@ -767,7 +768,7 @@ void VrUi::BuildScoreboard(
     EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
                     0.48f, 0.015f, 0.0038f, aScoreBuf, 0.135f, auraCol, TextAlign::Center);
 
-    if (match.mode == GameMode::Match) {
+    if (match.mode == GameMode::Match || match.mode == GameMode::HeroMode) {
         const float serveX = (match.server == MatchSide::Player) ? -0.634f : 0.634f;
         const Vec3 badgeCenter = b.origin + b.right * serveX + b.up * 0.015f + b.normal * 0.0038f;
         EmitQuad(outRenderList, badgeCenter, b.rot, {0.092f, 0.050f}, kColTextAmber);
@@ -905,6 +906,49 @@ void VrUi::BuildScoreboard(
         }
         EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
                         kHeroCx, kPowerBarY, 0.0075f, heroBuf, 0.028f, heroTextCol, TextAlign::Center, 20);
+    }
+
+    // SET POINT / MATCH POINT: faixa pulsante logo acima da barra de poderes
+    if (match.pointAlert != 0) {
+        const bool mine = (match.pointAlert <= 2);
+        const bool matchPt = (match.pointAlert == 2 || match.pointAlert == 4);
+        const Vec4 alertCol = mine ? Vec4{1.0f, 0.80f, 0.15f, 1.0f} : Vec4{1.0f, 0.20f, 0.25f, 1.0f};
+        const Vec3 alPos = b.origin + b.up * 0.345f + b.normal * 0.0040f;
+        EmitQuad(outRenderList, alPos, b.rot, {0.86f, 0.082f}, alertCol);
+        EmitQuad(outRenderList, alPos + b.normal * 0.0012f, b.rot, {0.84f, 0.066f}, kColInkFrame);
+        char alBuf[32];
+        std::snprintf(alBuf, sizeof(alBuf), "%s POINT - %s", matchPt ? "MATCH" : "SET", mine ? "YOU!" : "AI");
+        EmitTextOnPlane(outRenderList, font_, b.origin, b.rot, b.right, b.up, b.normal,
+                        0.0f, 0.345f, 0.0065f, alBuf, 0.040f, alertCol, TextAlign::Center, 24);
+    }
+
+    // CARTAO GRANDE de fim de set / fim de partida, flutuando sobre a rede de frente para o jogador
+    if (match.matchCard != 0) {
+        const float total = (match.matchCard <= 2) ? 3.6f : 4.5f;
+        const float elapsed = Clamp(total - match.matchCardTimerSec, 0.0f, total);
+        const float pop = (match.phase == RallyPhase::MatchOver && match.matchCardTimerSec <= 0.0f)
+                              ? 1.0f
+                              : Clamp(0.35f + elapsed / 0.22f, 0.35f, 1.0f);
+        Vec4 cardCol{0.20f, 0.95f, 0.55f, 1.0f};               // SET GANHO: verde
+        if (match.matchCard == 2) cardCol = {1.0f, 0.30f, 0.32f, 1.0f}; // SET PERDIDO: vermelho
+        if (match.matchCard == 3) cardCol = {1.0f, 0.82f, 0.18f, 1.0f}; // VITORIA: dourado
+        if (match.matchCard == 4) cardCol = {0.95f, 0.15f, 0.22f, 1.0f}; // DERROTA
+        const Vec3 cardPosTable{0.0f, 1.48f, -0.25f};
+        const PanelBasis cb = MakeBasis(tableTransform.TableToStage(cardPosTable), tableTransform.TableToStageRot(Quat::Identity()));
+        const float cw = 1.16f * pop;
+        const float chh = 0.44f * pop;
+        EmitQuad(outRenderList, cb.origin, cb.rot, {cw + 0.03f, chh + 0.03f}, cardCol);
+        EmitQuad(outRenderList, cb.origin + cb.normal * 0.0015f, cb.rot, {cw, chh}, kColInkFrame);
+        EmitQuad(outRenderList, cb.origin + cb.up * (0.06f * pop) + cb.normal * 0.0025f, cb.rot,
+                 {cw - 0.06f, 0.004f}, cardCol);
+        if (pop >= 0.99f) {
+            EmitTextOnPlane(outRenderList, font_, cb.origin, cb.rot, cb.right, cb.up, cb.normal,
+                            0.0f, 0.125f, 0.0045f, match.matchCardTitle, 0.105f, cardCol, TextAlign::Center, 14);
+            EmitTextOnPlane(outRenderList, font_, cb.origin, cb.rot, cb.right, cb.up, cb.normal,
+                            0.0f, 0.005f, 0.0045f, match.matchCardLine1, 0.044f, kColTextWhite, TextAlign::Center, 30);
+            EmitTextOnPlane(outRenderList, font_, cb.origin, cb.rot, cb.right, cb.up, cb.normal,
+                            0.0f, -0.120f, 0.0045f, match.matchCardLine2, 0.034f, kColTextCyan, TextAlign::Center, 42);
+        }
     }
 
     // Banner celebrativo de Novo Recorde de Velocidade (ex: "RECORDE 100 KMH! = GUEPARDO EM CACA!")
@@ -1146,7 +1190,7 @@ void VrUi::BuildMenuPanel(
 
             // PLAY
             case kPlayMode:
-                inOutSettings.gameMode = static_cast<GameMode>((static_cast<uint8_t>(inOutSettings.gameMode) + 1) % 7);
+                inOutSettings.gameMode = static_cast<GameMode>((static_cast<uint8_t>(inOutSettings.gameMode) + 1) % 8);
                 outActions.modeOrOpponentChanged = true;
                 settingsChanged = true;
                 break;

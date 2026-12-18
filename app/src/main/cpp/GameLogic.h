@@ -73,6 +73,7 @@ public:
 
     void Initialize(const GameSettings& settings);
     void ResetMatch(const GameSettings& settings);
+    void ActivateHeroTime(const GameSettings& settings, GameStepOutput& out);
     // Teste/debug: concede um ponto como se o rally tivesse terminado (mesmas regras do jogo)
     void DebugAwardPoint(MatchSide winner, const GameSettings& settings) {
         GameStepOutput tmp{};

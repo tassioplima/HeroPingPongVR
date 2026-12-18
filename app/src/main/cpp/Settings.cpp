@@ -241,7 +241,7 @@ GameSettings SettingsStore::Sanitize(const GameSettings& raw) {
     out.sfxVolume = SanitizeFloat(raw.sfxVolume, def.sfxVolume, 0.0f, 1.0f);
     out.musicVolume = SanitizeFloat(raw.musicVolume, def.musicVolume, 0.0f, 1.0f);
 
-    out.gameMode = SanitizeEnum(raw.gameMode, static_cast<uint8_t>(GameMode::SuperhotTime), def.gameMode);
+    out.gameMode = SanitizeEnum(raw.gameMode, static_cast<uint8_t>(GameMode::HeroMode), def.gameMode);
     out.opponent = SanitizeEnum(raw.opponent, static_cast<uint8_t>(OpponentId::Kong), def.opponent);
     out.machineFeed = SanitizeEnum(raw.machineFeed, static_cast<uint8_t>(BallFeedType::RandomMix), def.machineFeed);
     out.botReturnStyle = SanitizeEnum(raw.botReturnStyle, static_cast<uint8_t>(BotReturnStyle::Mixed), def.botReturnStyle);

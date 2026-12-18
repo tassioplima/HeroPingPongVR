@@ -310,7 +310,8 @@ enum class GameMode : uint8_t {
     SmashPractice = 3,
     ServeBot = 4,
     TargetSmash = 5,
-    SuperhotTime = 6
+    SuperhotTime = 6,
+    HeroMode = 7       // partida com FISICA ANIME exagerada (spin absurdo, curvas e quiques impossiveis)
 };
 
 enum class TargetKind : uint8_t {
@@ -600,6 +601,7 @@ struct BallState {
     float fireIntensity = 0.0f;
     // Hero Time + bola em chamas (minha raquetada): atravessa a rede abrindo um buraco queimado
     bool pierceNet = false;
+    bool animePhysics = false; // HERO MODE: Magnus/spin/quique exagerados (so nas bolas do jogador)
     // BREAK GLASS: bola alimentada cai flutuando (gravidade reduzida so nela, sem slow-mo no resto);
     // volta a 1.0 na primeira raquetada
     float gravityScale = 1.0f;
@@ -623,6 +625,7 @@ struct PhysicsEvent {
     float tangentialSpeed = 0.0f;
     float spinRpm = 0.0f;
     float sweetSpot = 1.0f;
+    float animeKick = 0.0f; // HERO MODE: velocidade (m/s) do "spin kick" exagerado no quique da mesa
 };
 
 struct ImpactSpark {
@@ -681,6 +684,14 @@ struct MatchState {
     uint16_t aiScore = 0;
     uint8_t playerSets = 0;
     uint8_t aiSets = 0;
+    // Cartao grande de fim de set / fim de partida (0 nada, 1 SET GANHO, 2 SET PERDIDO, 3 VITORIA, 4 DERROTA)
+    uint8_t matchCard = 0;
+    float matchCardTimerSec = 0.0f;
+    char matchCardTitle[32] = "";
+    char matchCardLine1[48] = "";
+    char matchCardLine2[48] = "";
+    // Aviso de ponto decisivo: 0 nada, 1 SET POINT seu, 2 MATCH POINT seu, 3 SET POINT IA, 4 MATCH POINT IA
+    uint8_t pointAlert = 0;
     uint16_t currentRally = 0;
     uint16_t bestRally = 0;
     uint32_t trainingHits = 0;
