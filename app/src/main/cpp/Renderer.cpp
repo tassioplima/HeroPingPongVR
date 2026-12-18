@@ -1027,6 +1027,18 @@ struct Renderer::Impl {
             DrawMeshToon(sh, ballMesh, obj, false, viewIndex);
         }
 
+        // 1b-2. BREAK GLASS: bolas ja rebatidas ainda voando (metralhadora de bolas)
+        for (uint32_t i = 0; i < std::min<uint32_t>(scene.glassShotCount, SceneRenderState::kMaxGlassShots); ++i) {
+            const Vec4& gs = scene.glassShots[i];
+            const bool fire = gs.w > 1.5f;
+            obj.uModel = Mat4::TRS({gs.x, gs.y, gs.z}, Quat::Identity(), {1.0f, 1.0f, 1.0f});
+            obj.uMaterialParams = {4.0f, fire ? 0.78f : 0.20f, 0.0f, fire ? 0.85f : 0.24f};
+            obj.uAccentColor = fire ? Vec4{1.00f, 0.45f, 0.06f, 1.0f} : Vec4{1.00f, 0.682f, 0.098f, 1.0f};
+            obj.uBaseTint = tokens.ballColor;
+            DrawMeshToon(sh, ballMesh, obj, false, viewIndex);
+        }
+        obj.uBaseTint = {1.0f, 1.0f, 1.0f, 1.0f};
+
         // 1c. Mesa: Tampo, Estrutura, Pernas & Postes
         const Mat4 tableTopModel = Mat4::TRS(
             xf.TableToStage({0.0f, th, 0.0f}),
@@ -1675,6 +1687,25 @@ struct Renderer::Impl {
             }
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             glDisable(GL_CULL_FACE);
+        }
+
+        // 4d-slow. SINAL DE SLOW-MO ATIVO: aura ciano pulsando na raquete do jogador e na bola
+        if (scene.slowMoActive) {
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            glDepthMask(GL_FALSE);
+            const float pulse = 0.60f + 0.40f * std::sin(timeSec * 7.0f);
+            ObjectUboData so{};
+            so.uModel = Mat4::TRS(scene.playerPaddleStage.pos, scene.playerPaddleStage.rot, {1.16f, 1.16f, 1.9f});
+            so.uMaterialParams = {7.0f, 0.95f, 0.0f, 0.65f};
+            so.uAccentColor = {0.25f, 0.95f, 1.00f, 0.55f * pulse};
+            DrawMeshToon(sh, paddleBladeMesh, so, false, viewIndex);
+            if (scene.ballStage.active && ballMesh.vao && ballMesh.indexCount > 0) {
+                const float bs = 1.9f + 0.4f * pulse;
+                so.uModel = Mat4::TRS(scene.ballStage.pos, Quat::Identity(), {bs, bs, bs});
+                so.uAccentColor = {0.25f, 0.95f, 1.00f, 0.45f * pulse};
+                DrawMeshToon(sh, ballMesh, so, false, viewIndex);
+            }
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         }
 
         // 4d-drop. BREAK GLASS: marcador do ponto de queda travado (bola fantasma ambar pulsando)

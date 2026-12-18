@@ -338,6 +338,7 @@ enum WidgetId : int32_t {
     kPlaySlowMode = 112,
     kPlayInfiniteHero = 113,
     kPlayDropSpeed = 114,
+    kPlayGlassInfinite = 115,
 
     // PERF tab
     kPerfHz = 200,
@@ -1068,6 +1069,8 @@ void VrUi::BuildMenuPanel(
         addCellRect(kPlayFeed, kColL, kRow4[1], kRowH4);
         if (usesMachineInterval) {
             addStepperRects(kPlayIntervalDec, kPlayIntervalInc, kColR, kRow4[1], kRowH4);
+        } else if (inOutSettings.gameMode == GameMode::TargetSmash) {
+            addCellRect(kPlayGlassInfinite, kColR, kRow4[1], kRowH4); // BREAK GLASS nao tem replay
         } else {
             addCellRect(kPlayReplay, kColR, kRow4[1], kRowH4);
         }
@@ -1253,6 +1256,10 @@ void VrUi::BuildMenuPanel(
                 break;
             case kPlayInfiniteHero:
                 inOutSettings.infiniteHero = !inOutSettings.infiniteHero;
+                settingsChanged = true;
+                break;
+            case kPlayGlassInfinite:
+                inOutSettings.glassInfinite = !inOutSettings.glassInfinite;
                 settingsChanged = true;
                 break;
             case kPlayDropSpeed:
@@ -1469,6 +1476,12 @@ void VrUi::BuildMenuPanel(
             std::snprintf(lbl, sizeof(lbl), "INT: %.1FS", static_cast<double>(inOutSettings.machineIntervalSec));
             AddStepper(outRenderList, font_, b, dummyRects, dummyCount, kPlayIntervalDec, kPlayIntervalInc,
                        kColR, kRow4[1], kColW, kRowH4, lbl, 0.022f, hoveredWidgetId_);
+        } else if (inOutSettings.gameMode == GameMode::TargetSmash) {
+            AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPlayGlassInfinite,
+                      kColR, kRow4[1], kColW, kRowH4,
+                      inOutSettings.glassInfinite ? "BALLS: INFINITE" : "BALLS: X ONLY", 0.022f, hoveredWidgetId_,
+                      inOutSettings.glassInfinite ? kColBtnWarn : kColBtnIdle,
+                      inOutSettings.glassInfinite ? kColBtnWarnHover : kColBtnHover, kColTextAmber);
         } else {
             AddButton(outRenderList, font_, b, dummyRects, dummyCount, kPlayReplay,
                       kColR, kRow4[1], kColW, kRowH4, "REPLAY 0.3X", 0.022f, hoveredWidgetId_,

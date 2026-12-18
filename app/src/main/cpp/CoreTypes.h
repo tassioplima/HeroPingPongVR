@@ -461,6 +461,7 @@ struct GameSettings {
     uint8_t slowMoMode = 1;                  // 0=4s, 1=12s (LONG), 2=INFINITE
     bool autoHighlightReplay = true;         // Auto-replay 3D slow-mo em rallies epicos/smashes
     bool showShotHud = true;
+    bool glassInfinite = false;              // BREAK GLASS: bolas caindo sozinhas sem parar (menu PLAY)
     uint8_t glassDropSpeed = 0;              // BREAK GLASS queda da bola: 0=SLOW 1=FLOAT 2=NORMAL
     bool infiniteHero = false;               // ULT infinita: Hero Time sempre 100%, gatilho direito liga/desliga                 // Painel km/h + RPM preso na visao (OFF = gravacao limpa p/ overlay no PC)
     bool oneControllerMode = false;
@@ -774,6 +775,10 @@ struct SceneRenderState {
     std::array<BreakableTarget, kMaxBreakableTargets> targets{};
     std::array<ShatterShard, kMaxShatterShards> shards{};
     bool hideOpponent = false;
+    // BREAK GLASS: bolas ja rebatidas que continuam voando (xyz stage, w = 1 normal / 2 em chamas)
+    static constexpr uint32_t kMaxGlassShots = 8;
+    Vec4 glassShots[kMaxGlassShots]{};
+    uint32_t glassShotCount = 0;
     Vec4 glassDropAnchor{};      // BREAK GLASS: ponto de queda das bolas (xyz stage, w=1 quando travado pelo jogador)
 
     bool animeOutlines = true;

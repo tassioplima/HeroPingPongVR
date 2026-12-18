@@ -142,7 +142,17 @@ private:
     Vec3 glassDropAnchorLast_{};        // ultimo ponto de queda usado (visual)
     float glassXTapTimer_ = 0.0f;       // duplo toque em X volta a seguir a cabeca
     bool glassPlacing_ = false;
-    bool glassInfinite_ = false;        // toque X liga/desliga as bolas infinitas
+    // Bolas ja rebatidas no BREAK GLASS: voam sozinhas ate os alvos enquanto a proxima ja e lancada
+    struct GlassShot {
+        Vec3 pos{};
+        Vec3 vel{};
+        Vec3 spin{};
+        float age = 0.0f;
+        uint32_t combo = 0;
+        bool onFire = false;
+        bool active = false;
+    };
+    std::array<GlassShot, SceneRenderState::kMaxGlassShots> glassShots_{};
     float glassXHoldSec_ = -1.0f;       // tempo segurando X (-1 = solto); >= 0.22 s pega a bola         // segurando X: a bola fica na mao para escolher o ponto de queda
     uint32_t ballBreakCombo_ = 0;       // alvos quebrados pela mesma tacada
 
@@ -256,6 +266,7 @@ private:
     bool BreakTarget(uint32_t i, const Vec3& hitVel, const Vec3& hmdPosTable, float tableH,
                      const GameSettings& s, GameStepOutput& out, bool collapse);
     void UpdateTargets(float dt, float tableH, const Vec3& hmdPosTable, const GameSettings& s, GameStepOutput& out);
+    void UpdateGlassShots(float dt, float tableH, const Vec3& hmdPosTable, const GameSettings& s, GameStepOutput& out);
     Vec3 ComputeGlassDropPoint(const Vec3& hmdPosTable, float tableH, const GameSettings& s) const;
 public:
     static const char* TargetLevelName(uint32_t wave);

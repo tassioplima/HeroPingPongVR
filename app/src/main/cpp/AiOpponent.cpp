@@ -328,6 +328,7 @@ void AiOpponent::Reset(OpponentId id, float tableHeight) {
     prevBallVelY_ = 0.0f;
     rollCur_ = -0.40f;
     rollTarget_ = -0.40f;
+    wristCur_ = Quat::Identity();
     plannedMiss_ = false;
     missOffset_ = {};
 }
@@ -386,7 +387,7 @@ void AiOpponent::Update(
         0.022f * std::sin(auraTime_ * 1.2f + 1.9f)
     };
     // Raquete de espera: forehand neutro, ponta levemente para fora
-    rollTarget_ = -0.38f + 0.10f * std::sin(auraTime_ * 1.1f);
+    rollTarget_ = -0.62f + 0.14f * std::sin(auraTime_ * 1.1f);
     const Quat readyRot = QuatFromPaddleNormal(Normalized(Vec3{0.06f * std::sin(auraTime_ * 1.7f), 0.08f, 1.0f}, {0.0f, 0.0f, 1.0f}));
 
     // Alvo "hold" (sem golpe): posicao/rotacao para onde a mola leva a raquete
@@ -815,6 +816,20 @@ void AiOpponent::Update(
                 angVel *= (25.0f / angMag);
             }
         }
+    }
+
+    // Pulso visual: abre no backswing, fecha/cruza no follow-through (identidade no contato)
+    {
+        Quat wristTarget = Quat::FromAxisAngle({1.0f, 0.0f, 0.0f}, 0.10f * std::sin(auraTime_ * 2.3f));
+        if (swinging_) {
+            const float D = std::max(strokeDur_, 0.05f);
+            const float ph = Clamp(-strokeT_ / D, -1.3f, 1.2f); // + antes do contato, - depois
+            const float side = (rollTarget_ < 0.0f) ? 1.0f : -1.0f; // forehand / backhand
+            wristTarget = Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, ph * 0.60f * side) *
+                          Quat::FromAxisAngle({1.0f, 0.0f, 0.0f}, -ph * 0.30f);
+        }
+        const float wa = 1.0f - std::exp(-(swinging_ ? 40.0f : 10.0f) * dt);
+        wristCur_ = Quat::Slerp(wristCur_, wristTarget, wa).Normalized();
     }
 
     inOutAiPaddle.pos = pos;

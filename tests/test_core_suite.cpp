@@ -1827,6 +1827,7 @@ void TestSettingsStoreExtended(TestContext& ctx) {
         in.showShotHud = false;
         in.infiniteHero = true;
         in.glassDropSpeed = 2;
+        in.glassInfinite = true;
         in.dualPaddleMode = true;
         in.handTrackingEnabled = false;
         in.gripYawOffsetDeg = -12.5f;
@@ -1849,6 +1850,7 @@ void TestSettingsStoreExtended(TestContext& ctx) {
         EXPECT_FALSE(ctx, out.showShotHud);
         EXPECT_TRUE(ctx, out.infiniteHero);
         EXPECT_TRUE(ctx, out.glassDropSpeed == 2);
+        EXPECT_TRUE(ctx, out.glassInfinite);
         EXPECT_TRUE(ctx, out.dualPaddleMode);
         EXPECT_FALSE(ctx, out.handTrackingEnabled);
         EXPECT_NEAR(ctx, out.gripYawOffsetDeg, -12.5f, 1e-2f);
