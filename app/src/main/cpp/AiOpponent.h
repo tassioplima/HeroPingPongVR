@@ -44,6 +44,9 @@ public:
 
     // IA falha de proposito: true quando a bola atual foi planejada como erro (furada, atraso ou bola fora)
     bool PlannedMiss() const { return plannedMiss_; }
+    // Rotacao visual do pulso (local da raquete): backswing aberto -> contato (identidade) -> follow-through
+    // cruzando o corpo. Zero no contato, entao nao muda a fisica - so deixa a raquete viva.
+    Quat WristVisualOffset() const { return wristCur_; }
     uint32_t PlannedMissCount() const { return plannedMissCount_; }
     uint32_t PlannedBallCount() const { return plannedBallCount_; }
 
@@ -73,6 +76,7 @@ private:
     uint32_t rngState_ = 0x12345678u;
     // Raquete em diagonal como a de um humano: giro (roll) em torno da normal da face,
     // forehand/backhand e mais deitada em bolas altas
+    Quat wristCur_ = Quat::Identity();
     float rollCur_ = -0.40f;
     float rollTarget_ = -0.40f;
     // Erro humano planejado por bola
