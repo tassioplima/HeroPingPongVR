@@ -836,6 +836,41 @@ void HeroPhysicsChecks() {
     std::printf("[hero] air curve after 0.33 s: real %.3f m  anime %.3f m\n", curveN, curveA);
     CHECK(curveA > curveN * 2.0f, "HERO MODE: Magnus curve not exaggerated (%.3f vs %.3f)", curveA, curveN);
 
+    // BOLA PESADA: pancadas fortes (70-120 km/h) que na fisica real saem longas caem na mesa no HERO MODE
+    auto landRate = [&](bool anime) {
+        Rng rng(777u);
+        int onTable = 0, total = 0;
+        for (int i = 0; i < 200; ++i) {
+            const float kmh = rng.R(70.0f, 120.0f);
+            const Vec3 start{rng.R(-0.4f, 0.4f), h + rng.R(0.20f, 0.40f), 1.45f};
+            const Vec3 aim{rng.R(-0.6f, 0.6f), h + rng.R(0.05f, 0.25f), -kTableHalfLength - 0.3f}; // mira alem do fundo
+            const Vec3 v = Normalized(aim - start, {0.0f, 0.0f, -1.0f}) * (kmh / 3.6f);
+            const Vec3 spin{rng.R(-150.0f, 50.0f), rng.R(-60.0f, 60.0f), 0.0f}; // topspin leve/flat
+            Physics phys;
+            BallState b{};
+            phys.ResetBall(b, start, v, spin);
+            b.animePhysics = anime;
+            int verdict = 0;
+            for (int f = 0; f < 200 && verdict == 0; ++f) {
+                const PhysicsStepResult r = phys.StepFrame(b, farP, farP, farA, farA, dt, s);
+                for (uint32_t e = 0; e < r.eventCount && verdict == 0; ++e) {
+                    const auto ty = r.events[e].type;
+                    if (ty == PhysicsEventType::TableBounceAi) verdict = 1;
+                    else if (ty == PhysicsEventType::NetHit || ty == PhysicsEventType::TableBouncePlayer) verdict = 2;
+                    else if (ty == PhysicsEventType::FloorHit) verdict = -1;
+                }
+            }
+            if (verdict == 2) continue; // so conta as pancadas que passam a rede: caiu na mesa ou saiu longa
+            total++;
+            onTable += (verdict == 1) ? 1 : 0;
+        }
+        return total ? 100.0f * onTable / total : 0.0f;
+    };
+    const float landN = landRate(false), landA = landRate(true);
+    std::printf("[hero] power shots 70-120 km/h aimed long (past the net): land on AI table real %.0f%%  anime %.0f%%\n", landN, landA);
+    CHECK(landA >= landN + 30.0f, "HERO MODE: heavy ball does not pull power shots onto the table (%.0f%% vs %.0f%%)", landA, landN);
+    CHECK(landA >= 60.0f, "HERO MODE: only %.0f%% of power shots land", landA);
+
     // Partida HERO MODE: so a bola do jogador fica anime; AI devolve normalmente (sem travar)
     GameSettings gs{};
     gs.gameMode = GameMode::HeroMode;
