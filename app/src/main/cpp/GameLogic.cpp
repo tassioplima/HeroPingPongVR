@@ -15,6 +15,9 @@ inline void SetBanner(MatchState& match, const char* text) {
 // Retorno rapido da bola apos o fim do ponto (resultado visivel ~0.45 s, depois bola na mao)
 inline constexpr float kPointResultSec = 0.45f;
 inline constexpr float kAiServeDelaySec = 0.45f;
+// Fim de partida: placar final visivel por alguns segundos e depois NOVA PARTIDA automatica
+// (A/X ou gatilho pulam a espera). Antes a fase MatchOver nunca terminava e o jogo travava.
+inline constexpr float kMatchOverSec = 4.5f;
 
 inline bool IsMatchRulesMode(GameMode mode) {
     return mode == GameMode::Match || mode == GameMode::SuperhotTime;
@@ -524,9 +527,9 @@ void GameLogic::AwardPoint(MatchSide winner, const char* reason, const GameSetti
         const uint8_t setsTarget = static_cast<uint8_t>(std::min<uint32_t>(std::max<uint32_t>(s.setsToWin, 1u), 3u));
         if (match_.playerSets >= setsTarget || match_.aiSets >= setsTarget) {
             match_.phase = RallyPhase::MatchOver;
-            match_.phaseTimerSec = 0.0f;
+            match_.phaseTimerSec = kMatchOverSec; // depois disso comeca uma partida nova sozinha
             const bool playerWonMatch = (match_.playerSets >= setsTarget);
-            SetBanner(match_, playerWonMatch ? "VICTORY! HERO KENZAN!" : "DEFEAT - TRY AGAIN");
+            SetBanner(match_, playerWonMatch ? "VICTORY! HERO KENZAN! (A: NEW MATCH)" : "DEFEAT - A: REMATCH");
 
             AudioTrigger trig{};
             trig.cue = playerWonMatch ? AudioCueType::MatchVictory : AudioCueType::PointLose;
@@ -2528,7 +2531,22 @@ void GameLogic::Update(
                 }
             }
 
-            if (match_.phase == RallyPhase::PointOver) {
+            if (match_.phase == RallyPhase::MatchOver) {
+                match_.phaseTimerSec -= dt;
+                const bool skip = (match_.phaseTimerSec < kMatchOverSec - 1.2f) &&
+                                  (domHand.primaryBtnJustPressed || offHand.primaryBtnJustPressed ||
+                                   domHand.triggerJustPressed);
+                if (match_.phaseTimerSec <= 0.0f || skip) {
+                    const uint16_t keepBestRally = match_.bestRally;
+                    const float keepTop = match_.topSpeedKmh;
+                    const bool playerWon = match_.playerSets > match_.aiSets;
+                    ResetMatch(settings);
+                    match_.bestRally = std::max(match_.bestRally, keepBestRally);
+                    match_.topSpeedKmh = std::max(match_.topSpeedKmh, keepTop);
+                    serveTriggerArmed_ = false; // o gatilho que pulou a tela nao lanca o saque
+                    SetBanner(match_, playerWon ? "NEW MATCH! - YOUR SERVE" : "REMATCH! - YOUR SERVE");
+                }
+            } else if (match_.phase == RallyPhase::PointOver) {
                 match_.phaseTimerSec -= dt;
                 if (match_.phaseTimerSec <= 0.0f) {
                     match_.phase = RallyPhase::WaitingForServe;

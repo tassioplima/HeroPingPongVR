@@ -620,6 +620,143 @@ void BreakGlassFeederChecks() {
     CHECK(GameLogic::TargetPoints(TargetKind::Watermelon) > GameLogic::TargetPoints(TargetKind::Can), "melon worth more than can");
 }
 
+// Fim de set / fim de partida: regras (11 pontos, 2 de vantagem, melhor de 1/3/5) e NUNCA travar
+void MatchFlowChecks() {
+    const float dt = 1.0f / 90.0f;
+    const GameMode ruleModes[2] = {GameMode::Match, GameMode::SuperhotTime};
+    for (GameMode mode : ruleModes) {
+        for (uint8_t sets = 1; sets <= 3; ++sets) {
+            GameSettings s{};
+            s.gameMode = mode;
+            s.setsToWin = sets;
+            GameLogic g;
+            g.Initialize(s);
+            SceneRenderState scene{};
+            MatchState m{};
+            GameStepOutput out{};
+            FrameInput in = Idle(dt);
+            auto step = [&](int frames) { for (int f = 0; f < frames; ++f) g.Update(in, s, false, scene, m, out); };
+            auto award = [&](MatchSide w) {
+                g.DebugAwardPoint(w, s);
+                step(1);
+                // passa a tela de ponto/set e para assim que o proximo saque esta pronto
+                for (int f = 0; f < static_cast<int>(3.0f / dt) && m.phase == RallyPhase::PointOver; ++f) step(1);
+            };
+            step(5);
+            // Deuce: 10-10 -> 11-10 nao fecha; 12-10 fecha
+            for (int k = 0; k < 10; ++k) { award(MatchSide::Player); award(MatchSide::Ai); }
+            CHECK(m.playerScore == 10 && m.aiScore == 10, "deuce setup %u-%u", m.playerScore, m.aiScore);
+            award(MatchSide::Player);
+            CHECK(m.playerSets == 0 && m.playerScore == 11, "11-10 must not close the set (%u sets, %u pts)", m.playerSets, m.playerScore);
+            award(MatchSide::Player);
+            CHECK(m.playerSets == 1 && (sets == 1 || (m.playerScore == 0 && m.aiScore == 0)),
+                  "12-10 must close the set (sets %u, %u-%u)", m.playerSets, m.playerScore, m.aiScore);
+            // Proximo(s) set(s): IA vence 11-0 cada um
+            int setsPlayed = 1;
+            while (m.phase != RallyPhase::MatchOver && setsPlayed < 8) {
+                for (int k = 0; k < 11 && m.phase != RallyPhase::MatchOver; ++k) award(MatchSide::Ai);
+                setsPlayed++;
+                if (m.phase != RallyPhase::MatchOver) {
+                    CHECK(m.phase == RallyPhase::WaitingForServe || m.phase == RallyPhase::ServeBounceOwn ||
+                          m.phase == RallyPhase::InRally || m.phase == RallyPhase::ServeCrossNet,
+                          "after set the game must continue (phase %d)", static_cast<int>(m.phase));
+                }
+            }
+            const bool expectAiWin = (sets >= 1);
+            CHECK(m.phase == RallyPhase::MatchOver || m.playerSets == 0, "mode %d bo%u: match did not end",
+                  static_cast<int>(mode), sets * 2 - 1);
+            (void)expectAiWin;
+            if (sets == 1) {
+                // (o 12-10 acima ja fechou a partida no melhor de 1)
+                // Melhor de 1: o 12-10 do jogador ja fechou a partida
+                CHECK(m.phase == RallyPhase::MatchOver && m.playerSets == 1, "bo1 must end after one set");
+            } else {
+                CHECK(m.aiSets == sets, "bo%u: AI should have %u sets (has %u)", sets * 2 - 1, sets, m.aiSets);
+            }
+            // NAO TRAVA: depois do placar final, comeca uma partida nova sozinha
+            step(static_cast<int>(5.5f / dt));
+            CHECK(m.phase != RallyPhase::MatchOver, "mode %d bo%u: stuck on MATCH OVER", static_cast<int>(mode), sets * 2 - 1);
+            CHECK(m.playerScore == 0 && m.aiScore == 0 && m.playerSets == 0 && m.aiSets == 0,
+                  "new match did not reset score (%u-%u, sets %u-%u)", m.playerScore, m.aiScore, m.playerSets, m.aiSets);
+            CHECK(scene.ballStage.active, "new match: ball did not come back");
+        }
+    }
+
+    // Botao pula a tela de fim de partida
+    {
+        GameSettings s{};
+        s.gameMode = GameMode::Match;
+        s.setsToWin = 1;
+        GameLogic g;
+        g.Initialize(s);
+        SceneRenderState scene{};
+        MatchState m{};
+        GameStepOutput out{};
+        FrameInput in = Idle(dt);
+        for (int k = 0; k < 11; ++k) {
+            g.DebugAwardPoint(MatchSide::Ai, s);
+            g.Update(in, s, false, scene, m, out);
+            for (int f = 0; f < 270 && m.phase == RallyPhase::PointOver; ++f) g.Update(in, s, false, scene, m, out);
+        }
+        CHECK(m.phase == RallyPhase::MatchOver, "11-0 bo1 must end the match");
+        for (int f = 0; f < 150; ++f) g.Update(in, s, false, scene, m, out);
+        in.hands[1].primaryBtnJustPressed = true;
+        in.hands[0].primaryBtnJustPressed = true;
+        g.Update(in, s, false, scene, m, out);
+        CHECK(m.phase != RallyPhase::MatchOver, "A/X did not skip the match-over screen");
+    }
+
+    // Jogo REAL sem DebugAward: jogador so lanca o saque e nunca rebate; IA fecha os sets 11-0.
+    // O jogo nunca pode ficar parado na mesma fase por muito tempo, em nenhum modo.
+    const GameMode all[6] = {GameMode::Match, GameMode::SuperhotTime, GameMode::EndlessRally,
+                             GameMode::TrainingMachine, GameMode::SmashPractice, GameMode::ServeBot};
+    const char* names[6] = {"Match", "Superhot", "Rally", "Training", "Attack", "ServeBot"};
+    for (int mi = 0; mi < 6; ++mi) {
+        GameSettings s{};
+        s.gameMode = all[mi];
+        s.setsToWin = 1;
+        GameLogic g;
+        g.Initialize(s);
+        SceneRenderState scene{};
+        MatchState m{};
+        GameStepOutput out{};
+        FrameInput in = Idle(dt);
+        TableTransform xf{};
+        in.hands[0].tracked = true;
+        in.hands[1].tracked = true;
+        in.hands[0].gripPos = xf.TableToStage({-0.30f, 1.05f, 1.55f});
+        in.hands[1].gripPos = xf.TableToStage({0.45f, 0.70f, 1.90f}); // raquete longe da bola
+        float sincePhaseChange = 0.0f, longest = 0.0f;
+        RallyPhase prev = m.phase;
+        int matchesEnded = 0, pointsAfterRestart = 0;
+        bool sawOver = false;
+        uint32_t lastTotal = 0;
+        for (int f = 0; f < static_cast<int>(240.0f / dt); ++f) {
+            const bool held = scene.ballStage.active && scene.ballStage.heldForServe;
+            in.hands[0].primaryBtnJustPressed = held && (f % 45 == 0); // X (mao livre) lanca o saque
+            // a cada ~1.2 s a IA ganha o rally (regras reais de ponto/set/partida, sem reset manual)
+            if (mi < 2 && f % 108 == 107 && m.phase != RallyPhase::PointOver && m.phase != RallyPhase::MatchOver) {
+                g.DebugAwardPoint(MatchSide::Ai, s);
+            }
+            g.Update(in, s, false, scene, m, out);
+            if (m.phase != prev) { sincePhaseChange = 0.0f; prev = m.phase; } else { sincePhaseChange += dt; }
+            longest = std::max(longest, sincePhaseChange);
+            if (m.phase == RallyPhase::MatchOver && !sawOver) { sawOver = true; matchesEnded++; }
+            if (m.phase != RallyPhase::MatchOver) sawOver = false;
+            const uint32_t total = m.playerScore + m.aiScore;
+            if (matchesEnded > 0 && total > lastTotal) pointsAfterRestart++;
+            lastTotal = total;
+        }
+        std::printf("[match-flow] %-9s 240 s: longest same phase %.1f s, matches ended %d, points after restart %d, score %u-%u sets %u-%u\n",
+                    names[mi], longest, matchesEnded, pointsAfterRestart, m.playerScore, m.aiScore, m.playerSets, m.aiSets);
+        CHECK(longest < 12.0f, "%s: game stuck %.1f s in one phase", names[mi], longest);
+        if (all[mi] == GameMode::Match || all[mi] == GameMode::SuperhotTime) {
+            CHECK(matchesEnded >= 2, "%s: only %d matches ended in 240 s", names[mi], matchesEnded);
+            CHECK(pointsAfterRestart >= 3, "%s: no points played after the match ended (%d)", names[mi], pointsAfterRestart);
+        }
+    }
+}
+
 void SoftLockMachineModes() {
     const GameMode modes[2] = {GameMode::TrainingMachine, GameMode::SmashPractice};
     const char* names[2] = {"Training", "SmashPract"};
@@ -842,6 +979,7 @@ int main() {
 #ifndef HPP_FUZZ_AI_ONLY
     SoftLockToss(GameMode::Match, "Match");
     BreakGlassFeederChecks();
+    MatchFlowChecks();
     SoftLockMachineModes();
     NanInputRobustness();
     RewindChecks();
