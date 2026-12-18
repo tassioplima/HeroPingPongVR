@@ -52,7 +52,8 @@ private:
         const PaddleState& p1,
         float dt,
         float spinMult,
-        PhysicsEvent& outEvent);
+        PhysicsEvent& outEvent,
+        float spinGain = 1.0f);
 
     void StepBallAerodynamics(BallState& ball, float dt, const GameSettings& settings);
     bool ResolveTableCollision(BallState& ball, const Vec3& prevBallPos, float tableHeight, float spinMult, PhysicsEvent& outEvent);

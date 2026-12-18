@@ -20,7 +20,12 @@ inline constexpr float kAiServeDelaySec = 0.45f;
 inline constexpr float kMatchOverSec = 4.5f;
 
 inline bool IsMatchRulesMode(GameMode mode) {
-    return mode == GameMode::Match || mode == GameMode::SuperhotTime;
+    return mode == GameMode::Match || mode == GameMode::SuperhotTime || mode == GameMode::HeroMode;
+}
+
+// Regras oficiais estritas (falta de voleio, saque com quique proprio): MATCH e HERO MODE
+inline bool IsStrictMatchMode(GameMode mode) {
+    return mode == GameMode::Match || mode == GameMode::HeroMode;
 }
 
 inline void PushAudio(GameStepOutput& out, const AudioTrigger& trigger) {
@@ -312,6 +317,8 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
         SetBanner(match_, "TAP X: TOSS BALL / HOLD X: GRAB & THROW");
     } else if (match_.mode == GameMode::SuperhotTime) {
         SetBanner(match_, "SUPERHOT - YOUR SERVE");
+    } else if (match_.mode == GameMode::HeroMode) {
+        SetBanner(match_, "HERO MODE - ANIME SPIN! YOUR SERVE");
     } else {
         SetBanner(match_, "YOUR SERVE - TOSS TO START");
     }
@@ -547,6 +554,10 @@ void GameLogic::AwardPoint(MatchSide winner, const char* reason, const GameSetti
     if (setWon) {
         // Fim de game/partida: nao permite rewind atraves da tela de fim de set
         ClearRewindBuffer();
+        rewindFreeRally_ = false;
+        const unsigned setNumber = static_cast<unsigned>(match_.playerSets + match_.aiSets + 1u);
+        std::snprintf(match_.matchCardLine1, sizeof(match_.matchCardLine1), "SET %u: %s %d-%d", setNumber,
+                      (winner == MatchSide::Player) ? "YOU" : "AI", std::max(p, a), std::min(p, a));
         if (winner == MatchSide::Player) {
             match_.playerSets++;
         } else {
@@ -558,6 +569,12 @@ void GameLogic::AwardPoint(MatchSide winner, const char* reason, const GameSetti
             match_.phase = RallyPhase::MatchOver;
             match_.phaseTimerSec = kMatchOverSec; // depois disso comeca uma partida nova sozinha
             const bool playerWonMatch = (match_.playerSets >= setsTarget);
+            match_.matchCard = playerWonMatch ? 3 : 4;
+            match_.matchCardTimerSec = kMatchOverSec;
+            std::snprintf(match_.matchCardTitle, sizeof(match_.matchCardTitle), "%s",
+                          playerWonMatch ? "VICTORY!" : "GAME OVER");
+            std::snprintf(match_.matchCardLine2, sizeof(match_.matchCardLine2), "SETS %u-%u  |  A/X: NEW MATCH",
+                          static_cast<unsigned>(match_.playerSets), static_cast<unsigned>(match_.aiSets));
             SetBanner(match_, playerWonMatch ? "VICTORY! HERO KENZAN! (A: NEW MATCH)" : "DEFEAT - A: REMATCH");
 
             AudioTrigger trig{};
@@ -577,6 +594,14 @@ void GameLogic::AwardPoint(MatchSide winner, const char* reason, const GameSetti
         match_.phase = RallyPhase::PointOver;
         match_.phaseTimerSec = 1.75f;
         SetBanner(match_, (winner == MatchSide::Player) ? "SET WON!" : "SET LOST");
+        match_.matchCard = (winner == MatchSide::Player) ? 1 : 2;
+        match_.matchCardTimerSec = 3.6f;
+        std::snprintf(match_.matchCardTitle, sizeof(match_.matchCardTitle), "%s",
+                      (winner == MatchSide::Player) ? "SET WON!" : "SET LOST");
+        std::snprintf(match_.matchCardLine2, sizeof(match_.matchCardLine2), "SETS %u-%u  >>  NEXT: SET %u (%s SERVE)",
+                      static_cast<unsigned>(match_.playerSets), static_cast<unsigned>(match_.aiSets),
+                      static_cast<unsigned>(match_.playerSets + match_.aiSets + 1u),
+                      (match_.server == MatchSide::Player) ? "YOUR" : "AI");
     } else {
         AdvanceServer(s);
         match_.phase = RallyPhase::PointOver;
@@ -1164,7 +1189,7 @@ void GameLogic::UpdateGlassBalls(float realDt, float serveDt, float tableH, cons
         const float stepDt = gb.hit ? realDt : serveDt;
         gb.age += realDt;
         if (gb.hit) gb.hitAge += realDt;
-        gb.ball.pierceNet = match_.heroTimeActive && gb.ball.onFire;
+        gb.ball.pierceNet = gb.ball.onFire && gb.hit;
         const Vec3 prevPos = gb.ball.pos;
         const PhysicsStepResult res = gb.phys.StepFrame(
             gb.ball, playerPaddlePrev_, playerPaddleCurr_, aiPaddlePrev_, aiPaddleCurr_, stepDt, s);
@@ -1325,6 +1350,31 @@ void GameLogic::ProcessPhysicsEvents(
         const float pan = ComputeSpatialPan(ev.worldPosTable, hmdPosTable);
         const float dist = ComputeSpatialDistance(ev.worldPosTable, hmdPosTable);
         const Vec3 posStage = tableTransform_.TableToStage(ev.worldPosTable);
+
+        // HERO MODE: "SPIN KICK" no quique - feedback de anime (banner, vento, linhas de velocidade)
+        if (ev.animeKick > 1.5f &&
+            (ev.type == PhysicsEventType::TableBouncePlayer || ev.type == PhysicsEventType::TableBounceAi)) {
+            const char* kickName = "SPIN KICK!";
+            const Vec3 vh{ball_.vel.x, 0.0f, ball_.vel.z};
+            if (ev.type == PhysicsEventType::TableBounceAi && ball_.vel.z > 0.4f) {
+                kickName = "PHANTOM BACKSPIN! IT CAME BACK!";
+            } else if (std::fabs(ball_.vel.x) > 0.8f * Length(vh) && Length(vh) > 1.0f) {
+                kickName = (ball_.vel.x < 0.0f) ? "DRAGON CURVE - LEFT!" : "DRAGON CURVE - RIGHT!";
+            } else if (ev.animeKick > 4.0f) {
+                kickName = "TOPSPIN ROCKET!";
+            }
+            SetBanner(match_, kickName);
+            speedLinesIntensity_ = std::max(speedLinesIntensity_, Clamp(ev.animeKick / 7.0f, 0.4f, 1.0f));
+            AudioTrigger kt{};
+            kt.cue = AudioCueType::SpinWhir;
+            kt.intensity = Clamp(0.5f + ev.animeKick / 10.0f, 0.5f, 1.0f);
+            kt.spinNorm = 1.0f;
+            kt.pan = pan;
+            kt.distanceM = dist;
+            PushAudio(out, kt);
+            SpawnSpark(posStage, tableTransform_.TableToStageDir({0.0f, 1.0f, 0.0f}),
+                              Vec4{0.35f, 1.0f, 0.55f, 1.0f}, Clamp(ev.animeKick / 3.0f, 0.8f, 2.0f));
+        }
 
         switch (ev.type) {
             case PhysicsEventType::PaddleHitPlayer: {
@@ -1531,7 +1581,7 @@ void GameLogic::ProcessPhysicsEvents(
                 } else if (match_.phase == RallyPhase::InRally) {
                     if (match_.lastHitter == MatchSide::Player) {
                         AwardPoint(MatchSide::Ai, "DOUBLE HIT", s, out);
-                    } else if (match_.mode == GameMode::Match && match_.bouncesOnCurrentSide == 0) {
+                    } else if (IsStrictMatchMode(match_.mode) && match_.bouncesOnCurrentSide == 0) {
                         AwardPoint(MatchSide::Ai, "FAULT: VOLLEY", s, out);
                     } else {
                         match_.lastHitter = MatchSide::Player;
@@ -1577,7 +1627,7 @@ void GameLogic::ProcessPhysicsEvents(
                     ai_.GetProfile().auraColor,
                     Clamp(0.75f + speedKmh / 65.0f, 0.7f, 2.0f));
 
-                if (match_.mode == GameMode::Match &&
+                if (IsStrictMatchMode(match_.mode) &&
                     (match_.phase == RallyPhase::InRally || match_.phase == RallyPhase::ServeCrossNet) &&
                     match_.bouncesOnCurrentSide == 0) {
                     AwardPoint(MatchSide::Player, "AI VOLLEY FAULT", s, out);
@@ -2065,6 +2115,29 @@ void GameLogic::FinishRewind(bool freeze) {
     SetBanner(match_, rewindFrozen_ ? "TIME FROZEN - HIT IT!" : "REWIND!");
 }
 
+void GameLogic::ActivateHeroTime(const GameSettings& settings, GameStepOutput& out) {
+    match_.heroTimeActive = true;
+    match_.heroTimeLeftSec = 5.5f;
+    match_.heroCharge = settings.infiniteHero ? 1.0f : 0.0f;
+    speedLinesIntensity_ = std::max(speedLinesIntensity_, 0.85f);
+    SetBanner(match_, "HERO TIME ATIVADO! +35% POWER!");
+
+    AudioTrigger heroTrig{};
+    heroTrig.cue = AudioCueType::SmashImpact;
+    heroTrig.intensity = 0.95f;
+    heroTrig.pan = 0.0f;
+    heroTrig.distanceM = 0.8f;
+    heroTrig.sweetSpot = 1.0f;
+    PushAudio(out, heroTrig);
+
+    HapticPulse heroHp{};
+    heroHp.hand = settings.dominantHand;
+    heroHp.amplitude = 0.85f;
+    heroHp.durationSec = 0.045f;
+    heroHp.frequencyHz = 200.0f;
+    PushHaptic(out, heroHp);
+}
+
 void GameLogic::ReleaseRewindFreeze(const char* banner, bool keepPaddleSweep) {
     rewindFrozen_ = false;
     rewindFrozenSec_ = 0.0f;
@@ -2105,6 +2178,22 @@ void GameLogic::Update(
     const float dt = Clamp(input.deltaTimeSec, 0.0f, 0.05f);
     heartbeatCooldown_ = std::max(0.0f, heartbeatCooldown_ - dt);
     match_.recordCalloutTimerSec = std::max(0.0f, match_.recordCalloutTimerSec - dt);
+    match_.matchCardTimerSec = std::max(0.0f, match_.matchCardTimerSec - dt);
+    if (match_.matchCardTimerSec <= 0.0f && match_.phase != RallyPhase::MatchOver) {
+        match_.matchCard = 0; // no fim da partida o cartao fica ate comecar a proxima
+    }
+    // Aviso de SET POINT / MATCH POINT (quem fizer o proximo ponto fecha o set / a partida)
+    match_.pointAlert = 0;
+    if (IsMatchRulesMode(match_.mode) && match_.phase != RallyPhase::MatchOver) {
+        const int p = match_.playerScore;
+        const int a = match_.aiScore;
+        const uint8_t setsTarget = static_cast<uint8_t>(std::min<uint32_t>(std::max<uint32_t>(settings.setsToWin, 1u), 3u));
+        if (p >= 10 && p > a) {
+            match_.pointAlert = (match_.playerSets + 1 >= setsTarget) ? 2 : 1;
+        } else if (a >= 10 && a > p) {
+            match_.pointAlert = (match_.aiSets + 1 >= setsTarget) ? 4 : 3;
+        }
+    }
 
     const float tableH = Clamp(settings.tableHeight, 0.65f, 0.90f);
 
@@ -2362,7 +2451,19 @@ void GameLogic::Update(
             ReleaseRewindFreeze("REWIND!");
         } else {
             ball_.visualRot = (Quat::FromAxisAngle(Vec3{0.0f, 1.0f, 0.0f}, dt * 1.5f) * ball_.visualRot).Normalized();
-            SetBanner(match_, "TIME FROZEN - HIT IT!");
+            // Gatilho direito com o tempo parado: liga o HERO TIME (bola de fogo que fura a rede na batida)
+            if (settings.infiniteHero) {
+                match_.heroCharge = 1.0f;
+            }
+            if (domHand.triggerJustPressed) {
+                if (!match_.heroTimeActive && match_.heroCharge >= 0.99f) {
+                    ActivateHeroTime(settings, outAudioHaptics);
+                } else if (match_.heroTimeActive && settings.infiniteHero) {
+                    match_.heroTimeActive = false;
+                    match_.heroTimeLeftSec = 0.0f;
+                }
+            }
+            SetBanner(match_, match_.heroTimeActive ? "TIME FROZEN - HERO HIT IT!" : "TIME FROZEN - HIT IT!");
             rewindFxTimer_ = std::max(rewindFxTimer_, 0.35f);
             // So solta quando a raquete ENCOSTA na bola (pode chegar perto, mirar e preparar a batida a vontade)
             const auto touches = [&](const PaddleState& prev, const PaddleState& curr) {
@@ -2467,33 +2568,15 @@ void GameLogic::Update(
 
         if (match_.heroTimeActive) {
             if (!uiBlocksGameplay && !settings.infiniteHero) {
-                match_.heroTimeLeftSec -= dt;
+                // no slow-mo o HERO TIME dura o mesmo "tempo de jogo" (a bola lenta ainda chega pegando fogo)
+                match_.heroTimeLeftSec -= match_.slowMoActive ? dt * 0.28f : dt;
                 if (match_.heroTimeLeftSec <= 0.0f) {
                     match_.heroTimeLeftSec = 0.0f;
                     match_.heroTimeActive = false;
                 }
             }
         } else if (match_.heroCharge >= 0.99f && !uiBlocksGameplay && domHand.triggerJustPressed && !heroJustToggledOff) {
-            match_.heroTimeActive = true;
-            match_.heroTimeLeftSec = 5.5f;
-            match_.heroCharge = settings.infiniteHero ? 1.0f : 0.0f;
-            speedLinesIntensity_ = std::max(speedLinesIntensity_, 0.85f);
-            SetBanner(match_, "HERO TIME ATIVADO! +35% POWER!");
-
-            AudioTrigger heroTrig{};
-            heroTrig.cue = AudioCueType::SmashImpact;
-            heroTrig.intensity = 0.95f;
-            heroTrig.pan = 0.0f;
-            heroTrig.distanceM = 0.8f;
-            heroTrig.sweetSpot = 1.0f;
-            PushAudio(outAudioHaptics, heroTrig);
-
-            HapticPulse heroHp{};
-            heroHp.hand = settings.dominantHand;
-            heroHp.amplitude = 0.85f;
-            heroHp.durationSec = 0.045f;
-            heroHp.frequencyHz = 200.0f;
-            PushHaptic(outAudioHaptics, heroHp);
+            ActivateHeroTime(settings, outAudioHaptics);
         }
 
         if (advancePaddleHistory) {
@@ -2772,7 +2855,9 @@ void GameLogic::Update(
 
         if (!uiBlocksGameplay && ball_.active && !ball_.heldForServe) {
             const Vec3 prevBallPosTable = ball_.pos;
-            ball_.pierceNet = match_.heroTimeActive && ball_.onFire && match_.lastHitter == MatchSide::Player;
+            ball_.pierceNet = ball_.onFire && match_.lastHitter == MatchSide::Player;
+            // HERO MODE: so as bolas do JOGADOR tem fisica anime (as da IA seguem a fisica real)
+            ball_.animePhysics = (match_.mode == GameMode::HeroMode) && match_.lastHitter == MatchSide::Player;
             const PhysicsStepResult stepRes = physics_.StepFrame(
                 ball_,
                 playerPaddlePrev_, playerPaddleCurr_,

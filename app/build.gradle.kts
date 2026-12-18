@@ -6,11 +6,11 @@ plugins {
 
 // ----------------------------------------------------------------------------
 // Versioning: keep in sync with the release tag / commit log (vMAJOR.MINOR.PATCH).
-// versionCode = MAJOR*10000 + MINOR*100 + PATCH  ->  1.11.3 = 11103 (monotonic for the store).
+// versionCode = MAJOR*10000 + MINOR*100 + PATCH  ->  1.12.0 = 11200 (monotonic for the store).
 // ----------------------------------------------------------------------------
 val appVersionMajor = 1
-val appVersionMinor = 11
-val appVersionPatch = 3
+val appVersionMinor = 12
+val appVersionPatch = 0
 
 // ----------------------------------------------------------------------------
 // Release signing: NEVER commit keystores or passwords.

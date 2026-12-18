@@ -37,6 +37,7 @@ const char* MatchEventLog::ModeName(GameMode mode) {
         case GameMode::ServeBot:        return "SERVE BOT";
         case GameMode::TargetSmash:     return "BREAK GLASS";
         case GameMode::SuperhotTime:    return "SUPERHOT";
+        case GameMode::HeroMode:        return "HERO MODE";
     }
     return "MATCH";
 }

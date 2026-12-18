@@ -397,7 +397,7 @@ void AiOpponent::Update(
     float holdSpeedLimit = maxMoveSpeed * 0.75f;
 
     const bool ballComingToAi = ball.active && !ball.heldForServe && (ball.vel.z < -0.25f);
-    const bool waitOwnServeBounce = (match.mode == GameMode::Match &&
+    const bool waitOwnServeBounce = ((match.mode == GameMode::Match || match.mode == GameMode::HeroMode) &&
                                      match.phase == RallyPhase::ServeBounceOwn &&
                                      match.lastHitter == MatchSide::Ai);
 
@@ -527,13 +527,13 @@ void AiOpponent::Update(
             settings.spinMultiplier,
             settings.airDragScale,
             isServeBot ? 2.2f : 1.8f,
-            (match.mode == GameMode::Match || isServeBot),
+            ((match.mode == GameMode::Match || match.mode == GameMode::HeroMode) || isServeBot),
             alreadyBouncedOnAi,
             pred);
 
         if (!hasPrediction) {
             // Sem previsao valida de quique na mesa da IA: evita interceptar bolas longas fora da mesa
-            if ((!isServeBot && match.mode != GameMode::Match) || alreadyBouncedOnAi) {
+            if ((!isServeBot && (match.mode != GameMode::Match && match.mode != GameMode::HeroMode)) || alreadyBouncedOnAi) {
                 holdTarget = {
                     Clamp(ball.pos.x, -1.0f, 1.0f),
                     Clamp(ball.pos.y, tableH + 0.12f, tableH + 0.55f),
@@ -682,7 +682,7 @@ void AiOpponent::Update(
             const Vec3 backswingPos = targetInterceptPos_ - (plannedSwingVel_ - swingVConst) * (0.5f * swingDur) -
                                       swingVConst * swingDur;
 
-            const bool legalToSwing = (!isServeBot && match.mode != GameMode::Match) || alreadyBouncedOnAi || pred.bouncedOnAi;
+            const bool legalToSwing = (!isServeBot && (match.mode != GameMode::Match && match.mode != GameMode::HeroMode)) || alreadyBouncedOnAi || pred.bouncedOnAi;
             if (!swinging_ && legalToSwing && reactionTimer_ <= 0.0f && predTime <= swingDur) {
                 swinging_ = true;
                 // Pouco tempo ate o contato: golpe curto/compacto (sem backswing completo)

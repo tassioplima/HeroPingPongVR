@@ -141,13 +141,17 @@ inline void StepAeroCore(
     }
 
     // Efeito Magnus: a_magnus = kMagnusBaseFactor * spinMult * (omega x v)
-    acc += (kMagnusBaseFactor * spinMultiplier) * Cross(ball.spinRadPerSec, ball.vel);
+    // HERO MODE: curva anime (2.4x) - a bola "dobra" no ar
+    const float animeMagnus = ball.animePhysics ? 2.4f : 1.0f;
+    acc += (kMagnusBaseFactor * spinMultiplier * animeMagnus) * Cross(ball.spinRadPerSec, ball.vel);
 
     ball.vel += acc * dt;
     ball.pos += ball.vel * dt;
 
     // Decaimento suave do spin no ar (fator pre-calculado para 480Hz e predicao 240Hz)
-    if (std::fabs(dt - kPhysicsDt) < 1e-7f) {
+    if (ball.animePhysics) {
+        ball.spinRadPerSec *= std::exp(-0.08f * dt); // spin anime dura muito mais
+    } else if (std::fabs(dt - kPhysicsDt) < 1e-7f) {
         ball.spinRadPerSec *= kSpinDecayPhysicsStep;
     } else if (std::fabs(dt - (1.0f / 240.0f)) < 1e-7f) {
         ball.spinRadPerSec *= kSpinDecayPredStep;
@@ -212,6 +216,37 @@ inline bool ResolveTableBounceCore(
     ball.vel += (Vec3{0.0f, jn, 0.0f} + jt) / kBallMass;
     ball.spinRadPerSec += (Cross(rBall, jt) / kBallInertia) * spinScale;
 
+    // HERO MODE - "SPIN KICK": o spin agarra a mesa de forma exagerada.
+    //   backspin forte -> a bola freia e VOLTA para quem bateu; topspin -> dispara rasante para frente;
+    //   sidespin (eixo vertical) -> sai de lado "com tudo" para o lado da curva.
+    outEvent.animeKick = 0.0f;
+    if (ball.animePhysics) {
+        const Vec3 w = ball.spinRadPerSec;
+        if (Length(w) > 150.0f) {
+            constexpr float kGain = 0.55f;
+            // atrito de contato (omega x r, r = -R y) -> chute tangencial no sentido "real", so que gigante
+            Vec3 kick{-w.z * kBallRadius * kGain, 0.0f, w.x * kBallRadius * kGain};
+            // sidespin vira chute lateral na direcao da curva de Magnus
+            const Vec3 vh{ball.vel.x, 0.0f, ball.vel.z};
+            const float vhLen = Length(vh);
+            if (vhLen > 0.3f && std::fabs(w.y) > 80.0f) {
+                const Vec3 side = Cross(Vec3{0.0f, w.y, 0.0f}, vh / vhLen);
+                const float sideLen = Length(side);
+                if (sideLen > 1e-4f) {
+                    kick += (side / sideLen) * std::min(std::fabs(w.y) * kBallRadius * 0.9f, 4.5f);
+                }
+            }
+            const float k = Length(kick);
+            constexpr float kMaxKick = 7.0f;
+            if (k > kMaxKick) {
+                kick *= kMaxKick / k;
+            }
+            ball.vel += kick;
+            ball.spinRadPerSec *= 0.55f; // o chute "gasta" parte do spin
+            outEvent.animeKick = std::min(k, kMaxKick);
+        }
+    }
+
     outEvent.type = (contact.z >= 0.0f)
         ? PhysicsEventType::TableBouncePlayer
         : PhysicsEventType::TableBounceAi;
@@ -260,7 +295,8 @@ bool Physics::SweptBallVsPaddle(
     const PaddleState& p1,
     float dt,
     float spinMult,
-    PhysicsEvent& outEvent)
+    PhysicsEvent& outEvent,
+    float spinGain)
 {
     if (!IsFiniteVec3(p0.pos) || !IsFiniteVec3(p1.pos) || !IsFiniteQuat(p0.rot) || !IsFiniteQuat(p1.rot)) {
         return false;
@@ -337,7 +373,7 @@ bool Physics::SweptBallVsPaddle(
         jt *= (jtMax / jtMag);
     }
 
-    const float spinScale = Clamp(spinMult, 0.5f, 1.5f);
+    const float spinScale = Clamp(spinMult, 0.5f, 1.5f) * Clamp(spinGain, 0.5f, 2.5f);
     ball.vel += (jn * n + jt) / kBallMass;
     ball.spinRadPerSec += (Cross(rBall, jt) / kBallInertia) * spinScale;
 
@@ -568,7 +604,9 @@ PhysicsStepResult Physics::StepFrame(
             const PaddleState sub0 = InterpolatePaddle(prev, curr, t0);
             const PaddleState sub1 = InterpolatePaddle(prev, curr, t1);
             PhysicsEvent ev{};
-            if (SweptBallVsPaddle(ball, sub0, sub1, kPhysicsDt, spinMult, ev)) {
+            // HERO MODE: raquetada do jogador gera spin muito mais facil (1.9x)
+            const float spinGain = (ball.animePhysics && eventType == PhysicsEventType::PaddleHitPlayer) ? 1.9f : 1.0f;
+            if (SweptBallVsPaddle(ball, sub0, sub1, kPhysicsDt, spinMult, ev, spinGain)) {
                 ev.type = eventType;
                 cooldown = 0.08f;
                 ball.gravityScale = 1.0f; // rebatida: fisica normal a partir daqui
