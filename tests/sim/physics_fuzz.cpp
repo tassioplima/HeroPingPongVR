@@ -857,6 +857,62 @@ void InfiniteHeroChecks() {
     std::printf("[ult] infinite toggle ok\n");
 }
 
+// REWIND depois de um ponto que o jogador ja ganhou: o ponto fica, o rally repetido e livre, e o tempo
+// volta em camera lenta ao soltar a bola congelada
+void RewindKeepsWonPoint() {
+    GameSettings s{};
+    s.gameMode = GameMode::Match;
+    GameLogic g;
+    g.Initialize(s);
+    SceneRenderState scene{};
+    MatchState m{};
+    GameStepOutput out{};
+    const float dt = 1.0f / 90.0f;
+    FrameInput in = Idle(dt);
+    TableTransform xf{};
+    in.hands[0].tracked = true;
+    in.hands[1].tracked = true;
+    in.hands[0].gripPos = xf.TableToStage({-0.30f, 1.05f, 1.55f});
+    in.hands[1].gripPos = xf.TableToStage({0.45f, 0.70f, 1.90f});
+    auto step = [&](int n) { for (int k = 0; k < n; ++k) g.Update(in, s, false, scene, m, out); };
+    step(200);
+    // saque: bola no ar por um tempo (instantaneos com a bola em voo)
+    in.hands[0].primaryBtnJustPressed = true;
+    step(1);
+    in.hands[0].primaryBtnJustPressed = false;
+    CHECK(m.phase == RallyPhase::ServeToss, "keep-point: toss did not start");
+    step(30);
+    g.DebugAwardPoint(MatchSide::Player, s); // eu ganho o ponto
+    step(1);
+    CHECK(m.playerScore == 1, "keep-point: setup score %u", m.playerScore);
+    step(20);
+    // GRIP: rebobina para antes do ponto
+    in.hands[0].squeeze = 0.9f;
+    step(2);
+    in.hands[0].squeeze = 0.0f;
+    for (int k = 0; k < 500 && g.IsRewindPlaying(); ++k) step(1);
+    CHECK(g.IsRewindFrozen(), "keep-point: ball not frozen after rewind");
+    CHECK(m.playerScore == 1 && m.aiScore == 0, "keep-point: rewind took my point away (%u-%u)", m.playerScore, m.aiScore);
+    // solta o tempo: camera lenta
+    step(40);
+    in.hands[0].squeeze = 0.9f;
+    step(2);
+    in.hands[0].squeeze = 0.0f;
+    CHECK(!g.IsRewindFrozen(), "keep-point: grip did not release");
+    CHECK(m.slowMoActive, "keep-point: time did not resume in slow motion");
+    // "erro" no rally repetido: a IA ganha esse rally, mas o placar fica como antes do rewind
+    g.DebugAwardPoint(MatchSide::Ai, s);
+    step(1);
+    CHECK(m.playerScore == 1 && m.aiScore == 0, "keep-point: missing the replayed rally cost a point (%u-%u)",
+          m.playerScore, m.aiScore);
+    // proximo ponto de verdade conta normalmente
+    step(120);
+    g.DebugAwardPoint(MatchSide::Ai, s);
+    step(1);
+    CHECK(m.playerScore == 1 && m.aiScore == 1, "keep-point: next real point did not count (%u-%u)", m.playerScore, m.aiScore);
+    std::printf("[rewind] keep won point: ok, score %u-%u\n", m.playerScore, m.aiScore);
+}
+
 void RewindChecks() {
     // Detector de duplo toque (histerese 0.6 / 0.35, janela 0.30 s, toque curto <= 0.25 s)
     auto runTaps = [](float hold1, float gap, float hold2) {
@@ -949,6 +1005,7 @@ void RewindChecks() {
     // GRIP com a bola congelada solta o tempo (nao dispara outro rewind)
     tap(0.9f, 2);
     CHECK(!g.IsRewindFrozen(), "grip must release the frozen ball");
+    CHECK(m.slowMoActive, "released ball must resume in slow motion");
     CHECK(m.rewindEventCount == countBefore + 1, "releasing the freeze must not count as a new rewind");
     tap(0.0f, 10);
     CHECK(Length(scene.ballStage.pos - frozenPos) > 1e-3f, "ball did not resume after release");
@@ -983,6 +1040,7 @@ int main() {
     SoftLockMachineModes();
     NanInputRobustness();
     RewindChecks();
+    RewindKeepsWonPoint();
     InfiniteHeroChecks();
 #endif
     std::printf("==== physics_fuzz: %d checks, %d failures ====\n", gChecks, gFailures);

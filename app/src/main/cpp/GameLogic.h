@@ -219,6 +219,13 @@ private:
     float rewindFxTimer_ = 0.0f;
     uint32_t rewindEventCount_ = 0;
     bool rewindSlowMoSuppress_ = false;
+    // Rebobinar para antes de um ponto que o JOGADOR ja ganhou: o ponto fica com ele e o rally repetido
+    // e "livre" (nao muda o placar; ao terminar volta ao placar/saque guardados)
+    struct ScoreKeep { uint16_t playerScore = 0, aiScore = 0; uint8_t playerSets = 0, aiSets = 0;
+                       MatchSide server = MatchSide::Player, setStartingServer = MatchSide::Player; };
+    ScoreKeep rewindPreScore_{};
+    ScoreKeep rewindKeptScore_{};
+    bool rewindFreeRally_ = false;
     bool rewindGripHeld_ = false;   // histerese do GRIP (rewind em 1 aperto)
     bool slowMoToggled_ = false;    // Time Slow em modo toggle (gatilho de cima)
     uint32_t touchCounter_ = 0;     // toques de raquete/lancamentos (alvo do rewind)
