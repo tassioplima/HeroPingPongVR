@@ -9,6 +9,7 @@ namespace {
 inline constexpr float kTableEdgeTolerance = 0.008f;
 inline const float kSpinDecayPhysicsStep = std::exp(-0.22f * kPhysicsDt);
 inline const float kSpinDecayPredStep = std::exp(-0.22f * (1.0f / 240.0f));
+inline constexpr float kHeavyBallDip = 0.16f; // HERO MODE: mergulho extra (m/s^2 por (m/s)^2)
 
 inline bool IsFiniteVec3(const Vec3& v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
@@ -141,9 +142,18 @@ inline void StepAeroCore(
     }
 
     // Efeito Magnus: a_magnus = kMagnusBaseFactor * spinMult * (omega x v)
-    // HERO MODE: curva anime (2.4x) - a bola "dobra" no ar
-    const float animeMagnus = ball.animePhysics ? 2.4f : 1.0f;
+    // HERO MODE: curva anime (3.2x) - a bola "dobra" no ar
+    const float animeMagnus = ball.animePhysics ? 3.2f : 1.0f;
     acc += (kMagnusBaseFactor * spinMultiplier * animeMagnus) * Cross(ball.spinRadPerSec, ball.vel);
+    // HERO MODE: BOLA PESADA - quanto mais forte a pancada indo para o lado da IA, mais ela "afunda" no
+    // fim (mergulho extra proporcional a velocidade horizontal): da para bater com muita forca e cair na mesa
+    // O mergulho so comeca depois de cruzar a rede (z < 0) e cresce ate ~40 cm dentro da mesa da IA,
+    // entao a bola mantem a linha ate a rede e "cai pesada" no final.
+    if (ball.animePhysics && ball.vel.z < 0.0f && ball.pos.z < 0.05f) {
+        const float vh = std::sqrt(ball.vel.x * ball.vel.x + ball.vel.z * ball.vel.z);
+        const float ramp = Clamp((0.05f - ball.pos.z) / 0.40f, 0.0f, 1.0f);
+        acc.y -= ramp * std::min(kHeavyBallDip * vh * vh, 60.0f);
+    }
 
     ball.vel += acc * dt;
     ball.pos += ball.vel * dt;
