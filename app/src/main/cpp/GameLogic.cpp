@@ -295,6 +295,7 @@ void GameLogic::ResetMatch(const GameSettings& settings) {
     rewindCooldown_ = 0.0f;
     rewindFxTimer_ = 0.0f;
     rewindSlowMoSuppress_ = false;
+    rewindFreeRally_ = false;
 
     if (match_.mode == GameMode::TrainingMachine) {
         SetBanner(match_, "TRAINING MACHINE READY");
@@ -416,6 +417,34 @@ void GameLogic::AdvanceServer(const GameSettings& s) {
 
 void GameLogic::AwardPoint(MatchSide winner, const char* reason, const GameSettings& s, GameStepOutput& out) {
     if (match_.phase == RallyPhase::PointOver || match_.phase == RallyPhase::MatchOver) {
+        return;
+    }
+
+    // Rally repetido pelo REWIND depois de um ponto que o jogador ja tinha ganho: nao vale ponto
+    // (nem para a IA); o placar e o saque voltam ao que estavam antes do rebobinar
+    if (rewindFreeRally_) {
+        rewindFreeRally_ = false;
+        match_.playerScore = rewindKeptScore_.playerScore;
+        match_.aiScore = rewindKeptScore_.aiScore;
+        match_.playerSets = rewindKeptScore_.playerSets;
+        match_.aiSets = rewindKeptScore_.aiSets;
+        match_.server = rewindKeptScore_.server;
+        setStartingServer_ = rewindKeptScore_.setStartingServer;
+        ball_.active = false;
+        ball_.heldForServe = false;
+        ExtinguishBallFire(ball_);
+        gFireEmberAccum = 0.0f;
+        ClearTrail();
+        match_.currentRally = 0;
+        match_.phase = RallyPhase::PointOver;
+        match_.phaseTimerSec = kPointResultSec;
+        machineFeedTimer_ = std::max(machineFeedTimer_, 0.6f);
+        SetBanner(match_, (winner == MatchSide::Player) ? "NICE! (POINT ALREADY YOURS)" : "FREE REPLAY - POINT KEPT");
+        AudioTrigger pt{};
+        pt.cue = (winner == MatchSide::Player) ? AudioCueType::PointWin : AudioCueType::UiClick;
+        pt.intensity = 0.6f;
+        pt.distanceM = 1.0f;
+        PushAudio(out, pt);
         return;
     }
 
@@ -1959,6 +1988,13 @@ bool GameLogic::PerformRewind(Hand feedbackHand, GameStepOutput& out) {
         if (bt.active && !bt.heldForServe) target = t;
     }
 
+    rewindPreScore_.playerScore = match_.playerScore;
+    rewindPreScore_.aiScore = match_.aiScore;
+    rewindPreScore_.playerSets = match_.playerSets;
+    rewindPreScore_.aiSets = match_.aiSets;
+    rewindPreScore_.server = match_.server;
+    rewindPreScore_.setStartingServer = setStartingServer_;
+
     rewindPlaying_ = true;
     rewindTargetIdx_ = target;
     rewindCursor_ = static_cast<float>(newest);
@@ -1995,6 +2031,20 @@ bool GameLogic::PerformRewind(Hand feedbackHand, GameStepOutput& out) {
 void GameLogic::FinishRewind(bool freeze) {
     RewindRing& r = *rewind_;
     ApplyRewindSnapshot(rewindTargetIdx_);
+    // Voltou para antes de um ponto que EU ganhei? O ponto fica comigo; o rally repetido nao conta
+    if (match_.mode != GameMode::TargetSmash &&
+        (rewindPreScore_.playerScore > match_.playerScore || rewindPreScore_.playerSets > match_.playerSets)) {
+        if (!rewindFreeRally_) {
+            rewindKeptScore_ = rewindPreScore_;
+        }
+        rewindFreeRally_ = true;
+    }
+    if (rewindFreeRally_) {
+        match_.playerScore = rewindKeptScore_.playerScore;
+        match_.aiScore = rewindKeptScore_.aiScore;
+        match_.playerSets = rewindKeptScore_.playerSets;
+        match_.aiSets = rewindKeptScore_.aiSets;
+    }
     // Descarta o historico posterior ao ponto restaurado
     const uint32_t ring = RewindRingIndex(rewindTargetIdx_);
     r.count = rewindTargetIdx_ + 1u;
@@ -2027,6 +2077,13 @@ void GameLogic::ReleaseRewindFreeze(const char* banner, bool keepPaddleSweep) {
     physicsAdvancedLastFrame_ = true;
     rewindCooldown_ = kRewindCooldownSec;
     rewindFxTimer_ = std::max(rewindFxTimer_, 0.6f);
+    // O tempo volta a correr em CAMERA LENTA (da tempo de rebater de novo). Gatilho de cima desliga;
+    // termina sozinho no fim do rally.
+    if (ball_.active && !ball_.heldForServe) {
+        slowMoToggled_ = true;
+        match_.slowMoCharge = std::max(match_.slowMoCharge, 0.75f);
+        match_.slowMoActive = true;
+    }
     SetBanner(match_, banner);
 }
 
@@ -2267,6 +2324,11 @@ void GameLogic::Update(
                         FinishRewind(false);
                         playerPaddlePrev_ = keepPrev; // a fisica aplica a raquetada neste mesmo frame
                         playerOffhandPaddlePrev_ = keepOffPrev;
+                        if (ball_.active && !ball_.heldForServe) { // retoma em camera lenta
+                            slowMoToggled_ = true;
+                            match_.slowMoCharge = std::max(match_.slowMoCharge, 0.75f);
+                            match_.slowMoActive = true;
+                        }
                         SetBanner(match_, "TIME BREAK!");
                         HapticPulse tb{};
                         tb.hand = domHit ? settings.dominantHand : offhandHand;
@@ -2278,6 +2340,18 @@ void GameLogic::Update(
                 }
             }
         }
+    }
+
+    // Rally livre (apos rebobinar um ponto ja ganho) terminou sem ponto (ex.: saque refeito): volta ao placar
+    // guardado e libera os proximos pontos normalmente
+    if (rewindFreeRally_ && !rewindPlaying_ && !rewindFrozen_ && match_.phase == RallyPhase::WaitingForServe) {
+        rewindFreeRally_ = false;
+        match_.playerScore = rewindKeptScore_.playerScore;
+        match_.aiScore = rewindKeptScore_.aiScore;
+        match_.playerSets = rewindKeptScore_.playerSets;
+        match_.aiSets = rewindKeptScore_.aiSets;
+        match_.server = rewindKeptScore_.server;
+        setStartingServer_ = rewindKeptScore_.setStartingServer;
     }
 
     // TEMPO CONGELADO apos o rewind: a bola fica parada no ar (girando no lugar) ate a nova jogada.
