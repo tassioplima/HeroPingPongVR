@@ -143,16 +143,22 @@ private:
     float glassXTapTimer_ = 0.0f;       // duplo toque em X volta a seguir a cabeca
     bool glassPlacing_ = false;
     // Bolas ja rebatidas no BREAK GLASS: voam sozinhas ate os alvos enquanto a proxima ja e lancada
-    struct GlassShot {
-        Vec3 pos{};
-        Vec3 vel{};
-        Vec3 spin{};
-        float age = 0.0f;
+    struct GlassBall {
+        Physics phys;                 // fisica propria (cooldowns/acumulador independentes)
+        BallState ball{};
+        bool hit = false;
+        float age = 0.0f;             // desde o lancamento
+        float hitAge = 0.0f;          // desde a raquetada
         uint32_t combo = 0;
-        bool onFire = false;
+        Vec3 trail[SceneRenderState::kGlassTrail]{};
+        uint32_t trailCount = 0;
+        float trailAccum = 0.0f;
         bool active = false;
     };
-    std::array<GlassShot, SceneRenderState::kMaxGlassShots> glassShots_{};
+    std::array<GlassBall, SceneRenderState::kMaxGlassBalls> glassBalls_{};
+    // Lanca uma bola nova no conjunto (mais antiga e reaproveitada se estiver cheio)
+    void SpawnGlassBall(const Vec3& posTable, const Vec3& velTable, float gravityScale);
+    uint32_t CountUnhitGlassBalls() const;
     float glassXHoldSec_ = -1.0f;       // tempo segurando X (-1 = solto); >= 0.22 s pega a bola         // segurando X: a bola fica na mao para escolher o ponto de queda
     uint32_t ballBreakCombo_ = 0;       // alvos quebrados pela mesma tacada
 
@@ -266,7 +272,8 @@ private:
     bool BreakTarget(uint32_t i, const Vec3& hitVel, const Vec3& hmdPosTable, float tableH,
                      const GameSettings& s, GameStepOutput& out, bool collapse);
     void UpdateTargets(float dt, float tableH, const Vec3& hmdPosTable, const GameSettings& s, GameStepOutput& out);
-    void UpdateGlassShots(float dt, float tableH, const Vec3& hmdPosTable, const GameSettings& s, GameStepOutput& out);
+    void UpdateGlassBalls(float realDt, float serveDt, float tableH, const Vec3& hmdPosTable,
+                          const GameSettings& s, GameStepOutput& out);
     Vec3 ComputeGlassDropPoint(const Vec3& hmdPosTable, float tableH, const GameSettings& s) const;
 public:
     static const char* TargetLevelName(uint32_t wave);

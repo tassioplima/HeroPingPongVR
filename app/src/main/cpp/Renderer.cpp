@@ -1027,12 +1027,13 @@ struct Renderer::Impl {
             DrawMeshToon(sh, ballMesh, obj, false, viewIndex);
         }
 
-        // 1b-2. BREAK GLASS: bolas ja rebatidas ainda voando (metralhadora de bolas)
-        for (uint32_t i = 0; i < std::min<uint32_t>(scene.glassShotCount, SceneRenderState::kMaxGlassShots); ++i) {
-            const Vec4& gs = scene.glassShots[i];
-            const bool fire = gs.w > 1.5f;
-            obj.uModel = Mat4::TRS({gs.x, gs.y, gs.z}, Quat::Identity(), {1.0f, 1.0f, 1.0f});
-            obj.uMaterialParams = {4.0f, fire ? 0.78f : 0.20f, 0.0f, fire ? 0.85f : 0.24f};
+        // 1b-2. BREAK GLASS: todas as bolas no ar (varias ao mesmo tempo), com deformacao anime de velocidade/spin
+        for (uint32_t i = 0; i < std::min<uint32_t>(scene.glassBallCount, SceneRenderState::kMaxGlassBalls); ++i) {
+            const SceneRenderState::GlassBallVis& gv = scene.glassBalls[i];
+            const bool fire = gv.ball.onFire;
+            float sf = 0.0f;
+            obj.uModel = ComputeAnimeBallModel(gv.ball, timeSec, &sf);
+            obj.uMaterialParams = {4.0f, (fire ? 0.78f : 0.20f) + 0.45f * sf, 0.0f, fire ? 0.85f : 0.24f};
             obj.uAccentColor = fire ? Vec4{1.00f, 0.45f, 0.06f, 1.0f} : Vec4{1.00f, 0.682f, 0.098f, 1.0f};
             obj.uBaseTint = tokens.ballColor;
             DrawMeshToon(sh, ballMesh, obj, false, viewIndex);
@@ -1704,6 +1705,38 @@ struct Renderer::Impl {
                 so.uModel = Mat4::TRS(scene.ballStage.pos, Quat::Identity(), {bs, bs, bs});
                 so.uAccentColor = {0.25f, 0.95f, 1.00f, 0.45f * pulse};
                 DrawMeshToon(sh, ballMesh, so, false, viewIndex);
+            }
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
+
+        // 4d-glass. BREAK GLASS: rastro das bolas (rebatida rapida nao "some") + aura de slow-mo nas que
+        // ainda esperam a raquetada
+        if (scene.glassBallCount > 0 && ballMesh.vao && ballMesh.indexCount > 0) {
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            glDepthMask(GL_FALSE);
+            const float pulse = 0.60f + 0.40f * std::sin(timeSec * 7.0f);
+            ObjectUboData gt{};
+            gt.uMaterialParams = {7.0f, 0.95f, 0.0f, 0.65f};
+            for (uint32_t i = 0; i < std::min<uint32_t>(scene.glassBallCount, SceneRenderState::kMaxGlassBalls); ++i) {
+                const SceneRenderState::GlassBallVis& gv = scene.glassBalls[i];
+                const float spd = Length(gv.ball.vel);
+                if (gv.hit || spd > 3.0f) {
+                    const Vec4 col = gv.ball.onFire ? Vec4{1.00f, 0.50f, 0.10f, 1.0f} : Vec4{1.00f, 0.80f, 0.35f, 1.0f};
+                    const uint32_t n = std::min<uint32_t>(gv.trailCount, SceneRenderState::kGlassTrail);
+                    for (uint32_t k = 0; k < n; ++k) {
+                        const float t = 1.0f - static_cast<float>(k + 1) / static_cast<float>(n + 1);
+                        const float sc = 0.45f + 0.55f * t;
+                        gt.uModel = Mat4::TRS(gv.trail[k], Quat::Identity(), {sc, sc, sc});
+                        gt.uAccentColor = {col.x, col.y, col.z, 0.55f * t};
+                        DrawMeshToon(sh, ballMesh, gt, false, viewIndex);
+                    }
+                }
+                if (scene.slowMoActive && !gv.hit) {
+                    const float bs = 1.9f + 0.4f * pulse;
+                    gt.uModel = Mat4::TRS(gv.ball.pos, Quat::Identity(), {bs, bs, bs});
+                    gt.uAccentColor = {0.25f, 0.95f, 1.00f, 0.45f * pulse};
+                    DrawMeshToon(sh, ballMesh, gt, false, viewIndex);
+                }
             }
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         }

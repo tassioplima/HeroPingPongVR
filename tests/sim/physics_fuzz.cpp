@@ -432,11 +432,18 @@ void BreakGlassFeederChecks() {
     in.hands[0].gripPos = xf.TableToStage({-0.30f, 1.00f, 1.60f});
     in.hands[1].gripPos = xf.TableToStage({0.30f, 1.00f, 1.60f});
 
+    auto unhitCount = [&]() {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < scene.glassBallCount; ++i) n += scene.glassBalls[i].hit ? 0u : 1u;
+        return n;
+    };
+    auto hitCount = [&]() { return scene.glassBallCount - unhitCount(); };
+
     // Comeca no MANUAL: sem bola caindo sozinha
     bool anyDropManual = false;
     for (int f = 0; f < static_cast<int>(3.0f / dt); ++f) {
         g.Update(in, s, false, scene, m, out);
-        anyDropManual = anyDropManual || (m.phase == RallyPhase::ServeToss);
+        anyDropManual = anyDropManual || (scene.glassBallCount > 0);
     }
     CHECK(!anyDropManual, "BreakGlass: ball fell by itself with BALLS: X ONLY");
 
@@ -450,48 +457,60 @@ void BreakGlassFeederChecks() {
         g.Update(in, s, false, scene, m, out);
     };
 
-    // METRALHADORA: cada toque rapido em X lanca uma bola nova para cima a partir da mao
+    // METRALHADORA: cada toque rapido em X lanca uma bola NOVA para cima e as anteriores continuam no ar
     int tosses = 0;
     for (int k = 0; k < 5; ++k) {
-        const float yBefore = scene.ballStage.pos.y;
+        const uint32_t before = scene.glassBallCount;
         tapX();
-        if (m.phase == RallyPhase::ServeToss && scene.ballStage.vel.y > 0.2f) tosses++;
-        (void)yBefore;
+        bool goingUp = false;
+        for (uint32_t i = 0; i < scene.glassBallCount; ++i) goingUp = goingUp || scene.glassBalls[i].ball.vel.y > 0.2f;
+        if (scene.glassBallCount == before + 1 && goingUp) tosses++;
         for (int f = 0; f < 6; ++f) g.Update(in, s, false, scene, m, out);
     }
-    CHECK(tosses == 5, "BreakGlass: only %d of 5 X taps tossed a ball", tosses);
-    for (int f = 0; f < static_cast<int>(5.0f / dt); ++f) g.Update(in, s, false, scene, m, out);
+    CHECK(tosses == 5, "BreakGlass: only %d of 5 X taps added a ball", tosses);
+    for (int f = 0; f < static_cast<int>(6.0f / dt); ++f) g.Update(in, s, false, scene, m, out);
+    CHECK(scene.glassBallCount == 0, "BreakGlass: %u balls never left", scene.glassBallCount);
+
+    // 10 X seguidos = 10 bolas no ar ao mesmo tempo (sem limite de 1 bola)
+    uint32_t maxAir = 0;
+    for (int k = 0; k < 10; ++k) {
+        tapX();
+        maxAir = std::max(maxAir, scene.glassBallCount);
+    }
+    std::printf("[glass] 10 rapid X taps: %u balls in the air at once\n", maxAir);
+    CHECK(maxAir >= 10, "BreakGlass: only %u balls in the air after 10 X taps", maxAir);
+    for (int f = 0; f < static_cast<int>(6.0f / dt); ++f) g.Update(in, s, false, scene, m, out);
 
     // Menu BALLS: INFINITE liga a queda automatica
     s.glassInfinite = true;
 
     int drops = 0;
-    float longestServeToss = 0.0f, cur = 0.0f, firstDrop = -1.0f;
-    RallyPhase prev = RallyPhase::WaitingForServe; // o toque ja solta a 1a bola
+    float longestFall = 0.0f, cur = 0.0f, firstDrop = -1.0f;
+    uint32_t prevUnhit = unhitCount();
     for (int f = 0; f < static_cast<int>(20.0f / dt); ++f) {
         g.Update(in, s, false, scene, m, out);
-        if (m.phase == RallyPhase::ServeToss) {
-            if (prev != RallyPhase::ServeToss) {
-                drops++;
-                if (firstDrop < 0.0f) firstDrop = f * dt;
-            }
+        const uint32_t u = unhitCount();
+        if (u > prevUnhit) {
+            drops++;
+            if (firstDrop < 0.0f) firstDrop = f * dt;
+        }
+        if (u > 0) {
             cur += dt;
-            longestServeToss = std::max(longestServeToss, cur);
+            longestFall = std::max(longestFall, cur);
         } else {
             cur = 0.0f;
         }
-        prev = m.phase;
-        CHECK(Finite(scene.ballStage.pos), "BreakGlass: ball NaN");
+        prevUnhit = u;
+        for (uint32_t i = 0; i < scene.glassBallCount; ++i) CHECK(Finite(scene.glassBalls[i].ball.pos), "BreakGlass: ball NaN");
     }
     int active = 0;
     for (const auto& t : scene.targets) active += t.active ? 1 : 0;
     std::printf("[glass] 20 s unattended: drops=%d first=%.2f s longest fall=%.2f s targets=%d\n",
-                drops, firstDrop, longestServeToss, active);
+                drops, firstDrop, longestFall, active);
     CHECK(firstDrop >= 0.0f && firstDrop < 1.2f, "BreakGlass: first ball took %.2f s", firstDrop);
-    // Queda SLOW (padrao): bola flutua ~1 s, mas ainda chega uma nova a cada ~1.5 s no maximo
     CHECK(drops >= 12, "BreakGlass: only %d balls in 20 s (feed too slow)", drops);
-    CHECK(longestServeToss > 0.6f, "BreakGlass: SLOW drop fell too fast (%.2f s)", longestServeToss);
-    CHECK(longestServeToss < 2.6f, "BreakGlass: ball hung %.2f s", longestServeToss);
+    CHECK(longestFall > 0.6f, "BreakGlass: SLOW drop fell too fast (%.2f s)", longestFall);
+    CHECK(longestFall < 2.6f, "BreakGlass: ball hung %.2f s", longestFall);
     CHECK(active >= 6, "BreakGlass: wave has %d targets", active);
 
     // SEGURAR X: bola vai para a mao, acompanha a mao; SOLTAR solta a bola ali e vira o ponto de queda
@@ -506,23 +525,28 @@ void BreakGlassFeederChecks() {
         g.Update(in, s, false, scene, m, out);
     }
     const Vec3 handNow = in.hands[0].gripPos + Vec3{0.0f, 0.06f, 0.0f};
-    CHECK(Length(scene.ballStage.pos - handNow) < 0.03f, "BreakGlass: held ball does not follow the hand");
+    CHECK(scene.ballStage.active && Length(scene.ballStage.pos - handNow) < 0.03f, "BreakGlass: held ball does not follow the hand");
     in.hands[0].linearVel = xf.TableToStageDir({0.0f, 1.5f, -2.0f}); // joga a bola para frente
     in.hands[0].primaryBtnDown = false;
     g.Update(in, s, false, scene, m, out);
     in.hands[0].linearVel = {};
-    CHECK(m.phase == RallyPhase::ServeToss, "BreakGlass: released ball is not in play");
-    CHECK(scene.ballStage.vel.y > 0.3f || Length(scene.ballStage.vel) > 1.0f,
-          "BreakGlass: released ball ignored the hand throw");
+    bool thrown = false;
+    for (uint32_t i = 0; i < scene.glassBallCount; ++i) {
+        const auto& b = scene.glassBalls[i].ball;
+        thrown = thrown || (Length(b.pos - handNow) < 0.10f && Length(b.vel) > 1.0f);
+    }
+    CHECK(thrown, "BreakGlass: released ball ignored the hand throw");
+    CHECK(!scene.ballStage.active, "BreakGlass: held ball stayed after release");
     CHECK(scene.glassDropAnchor.w > 0.5f, "BreakGlass: releasing X did not lock the drop point");
     CHECK(Length(Vec3{scene.glassDropAnchor.x, scene.glassDropAnchor.y, scene.glassDropAnchor.z} - handNow) < 0.03f,
           "BreakGlass: drop point is not where the ball was released");
     bool sawNearAnchor = false;
-    for (int f = 0; f < 180 && !sawNearAnchor; ++f) {
+    for (int f = 0; f < 300 && !sawNearAnchor; ++f) {
         g.Update(in, s, false, scene, m, out);
-        if (m.phase == RallyPhase::ServeToss) {
-            const Vec3 d = scene.ballStage.pos - Vec3{scene.glassDropAnchor.x, scene.glassDropAnchor.y, scene.glassDropAnchor.z};
-            if (Length(d) < 0.25f) sawNearAnchor = true;
+        for (uint32_t i = 0; i < scene.glassBallCount; ++i) {
+            const Vec3 d = scene.glassBalls[i].ball.pos -
+                           Vec3{scene.glassDropAnchor.x, scene.glassDropAnchor.y, scene.glassDropAnchor.z};
+            if (!scene.glassBalls[i].hit && Length(d) < 0.12f && Length(scene.glassBalls[i].ball.vel) < 1.0f) sawNearAnchor = true;
         }
     }
     CHECK(sawNearAnchor, "BreakGlass: ball did not drop from the locked point");
@@ -530,41 +554,65 @@ void BreakGlassFeederChecks() {
     // BALLS: X ONLY desliga o infinito: depois da bola atual, nada mais cai
     s.glassInfinite = false;
     int dropsOff = 0;
-    RallyPhase pv = m.phase;
+    uint32_t pu = unhitCount();
     for (int f = 0; f < static_cast<int>(8.0f / dt); ++f) {
         g.Update(in, s, false, scene, m, out);
-        if (f > static_cast<int>(3.0f / dt) && m.phase == RallyPhase::ServeToss && pv != RallyPhase::ServeToss) dropsOff++;
-        pv = m.phase;
+        const uint32_t u = unhitCount();
+        if (f > static_cast<int>(3.0f / dt) && u > pu) dropsOff++;
+        pu = u;
     }
     CHECK(dropsOff == 0, "BreakGlass: %d balls fell after turning infinite off", dropsOff);
 
-    // Rebatida vira "tiro" independente: a bola principal fica livre e varias voam ao mesmo tempo
+    // Raquetadas seguidas: cada X lanca uma bola, a raquete passa por ela e a bola rebatida VOA
+    // (visivel, rapida, com rastro) enquanto as outras continuam no ar
     in.hands[1].gripRot = xf.TableToStageRot(Quat::FromAxisAngle({0.0f, 1.0f, 0.0f}, -1.5708f));
     in.hands[0].gripPos = xf.TableToStage({-0.20f, 1.00f, 1.10f});
     for (int f = 0; f < 10; ++f) g.Update(in, s, false, scene, m, out);
-    uint32_t maxShots = 0;
+    uint32_t maxHit = 0;
     int swingsWithShot = 0;
+    bool fastWithTrail = false;
     for (int k = 0; k < 4; ++k) {
         tapX();
         for (int f = 0; f < 25; ++f) g.Update(in, s, false, scene, m, out);
-        const Vec3 ballS = scene.ballStage.pos;
+        // bola ainda nao rebatida mais perto da mao do X (a recem-lancada)
+        const Vec3 handS = in.hands[0].gripPos;
+        int pick = -1;
+        float best = 1e9f;
+        for (uint32_t i = 0; i < scene.glassBallCount; ++i) {
+            if (scene.glassBalls[i].hit) continue;
+            const float d = Length(scene.glassBalls[i].ball.pos - handS);
+            if (d < best) { best = d; pick = static_cast<int>(i); }
+        }
+        if (pick < 0) continue;
+        const uint32_t hitBefore = hitCount();
+        const Vec3 ballS = scene.glassBalls[pick].ball.pos;
         const Vec3 off = scene.playerPaddleStage.pos - in.hands[1].gripPos;
         const Vec3 n = scene.playerPaddleStage.rot.RotateVec({0.0f, 0.0f, 1.0f});
+        bool gotHit = false;
         for (int f = 0; f < 8; ++f) {
             const float t = static_cast<float>(f) / 7.0f;
             in.hands[1].gripPos = ballS - off + n * (-0.25f + 0.5f * t);
             in.hands[1].linearVel = n * (0.5f * 90.0f / 7.0f);
             in.hands[1].velocityValid = true;
             g.Update(in, s, false, scene, m, out);
-            maxShots = std::max(maxShots, scene.glassShotCount);
+            gotHit = gotHit || hitCount() > hitBefore;
+            maxHit = std::max(maxHit, hitCount());
         }
-        if (scene.glassShotCount > 0) swingsWithShot++;
         in.hands[1].linearVel = {};
         in.hands[1].gripPos = xf.TableToStage({0.40f, 0.90f, 1.50f});
+        for (int f = 0; f < 4; ++f) {
+            g.Update(in, s, false, scene, m, out);
+            for (uint32_t i = 0; i < scene.glassBallCount; ++i) {
+                const auto& gv = scene.glassBalls[i];
+                if (gv.hit && Length(gv.ball.vel) > 2.0f && gv.trailCount >= 3) fastWithTrail = true;
+            }
+        }
+        if (gotHit) swingsWithShot++;
     }
-    std::printf("[glass] machine-gun: %d/4 swings became flying shots, max %u in the air\n", swingsWithShot, maxShots);
-    CHECK(swingsWithShot >= 3, "BreakGlass: hit balls did not become flying shots (%d/4)", swingsWithShot);
-    CHECK(maxShots >= 2, "BreakGlass: never had 2 shots in the air at once (%u)", maxShots);
+    std::printf("[glass] machine-gun: %d/4 swings hit, max %u hit balls flying\n", swingsWithShot, maxHit);
+    CHECK(swingsWithShot >= 3, "BreakGlass: swings did not hit the tossed balls (%d/4)", swingsWithShot);
+    CHECK(maxHit >= 2, "BreakGlass: never had 2 hit balls in the air at once (%u)", maxHit);
+    CHECK(fastWithTrail, "BreakGlass: hit ball has no speed/trail (invisible ball bug)");
 
     // Niveis: nomes em ciclo de 7 e pontos por tipo
     CHECK(std::string(GameLogic::TargetLevelName(4)) == "BALLOON SKY", "level 4 name");
